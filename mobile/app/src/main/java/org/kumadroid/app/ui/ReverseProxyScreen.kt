@@ -188,7 +188,7 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit) {
                 "The current connection may be lost if you use this tunnel. Enter your password to stop it."
             },
             value = password,
-            onValueChange = { password = it },
+            onValueChange = { password = it; dialogError = "" },
             password = !disabledAuth,
             error = dialogError,
             confirmLabel = "Stop",

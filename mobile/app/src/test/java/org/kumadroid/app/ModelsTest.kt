@@ -19,14 +19,19 @@ import org.kumadroid.app.data.str
 class ModelsTest {
 
     @Test
-    fun `json helpers treat missing and null as defaults`() {
-        val json = JSONObject().put("nullValue", JSONObject.NULL)
+    fun `json helpers treat missing, null and non-numeric values as defaults`() {
+        val json = JSONObject()
+            .put("nullValue", JSONObject.NULL)
+            .put("blankDouble", "")
+            .put("textDouble", "not-a-number")
 
         assertEquals("fallback", json.str("missing", "fallback"))
         assertEquals("fallback", json.str("nullValue", "fallback"))
         assertEquals(9, json.num("missing", 9))
         assertEquals(9L, json.long("missing", 9L))
         assertNull(json.dbl("missing"))
+        assertNull(json.dbl("blankDouble"))
+        assertNull(json.dbl("textDouble"))
         assertFalse(json.bool("missing"))
         assertTrue(json.bool("missing", true))
     }
@@ -69,6 +74,29 @@ class ModelsTest {
 
         val push = Monitor(3, JSONObject().put("type", "push"))
         assertEquals("", push.displayTarget())
+
+        val grpc = Monitor(4, JSONObject().put("type", "grpc-keyword").put("url", "https://").put("grpcUrl", "api.local:50051"))
+        assertEquals("api.local:50051", grpc.displayTarget())
+
+        val pm2 = Monitor(5, JSONObject().put("type", "pm2").put("url", "https://").put("system_service_name", "worker"))
+        assertEquals("worker", pm2.displayTarget())
+
+        val dockerLocal = Monitor(6, JSONObject().put("type", "docker").put("docker_container", "nginx"))
+        assertEquals("nginx", dockerLocal.displayTarget())
+
+        val postgres = Monitor(
+            7,
+            JSONObject()
+                .put("type", "postgres")
+                .put("url", "https://")
+                .put("databaseConnectionString", "postgres://secret:pass@db:5432/app"),
+        )
+        assertEquals("", postgres.displayTarget())
+
+        val zeroParent = Monitor(8, JSONObject().put("type", "http").put("parent", 0))
+        assertNull(zeroParent.parent)
+        val blankParent = Monitor(9, JSONObject().put("type", "http").put("parent", ""))
+        assertNull(blankParent.parent)
     }
 
     @Test
@@ -92,6 +120,9 @@ class ModelsTest {
 
         val iso = Beat(JSONObject().put("time", "2026-01-02T03:04:05Z"))
         assertEquals(sqlite.timeMillis, iso.timeMillis)
+
+        val pgShortOffset = Beat(JSONObject().put("time", "2026-01-02 03:04:05+00"))
+        assertEquals(sqlite.timeMillis, pgShortOffset.timeMillis)
 
         val invalid = Beat(JSONObject().put("time", "not-a-date"))
         assertEquals(0L, invalid.timeMillis)

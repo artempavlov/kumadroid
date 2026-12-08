@@ -96,10 +96,13 @@ private class MonitorForm(initial: JSONObject) {
         return json.optJSONArray(key)?.stringList()?.joinToString(", ") ?: ""
     }
 
-    fun setCsv(key: String, value: String) {
-        val arr = JSONArray()
-        value.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
-        json.put(key, arr)
+    fun rawText(draftKey: String, fallback: () -> String): String {
+        revision
+        return if (json.has(draftKey)) json.str(draftKey) else fallback()
+    }
+
+    fun setRawText(draftKey: String, value: String) {
+        json.put(draftKey, value)
         revision++
     }
 
@@ -142,6 +145,7 @@ fun MonitorEditScreen(
     var saving by remember { mutableStateOf(false) }
     var selectedTagIds by remember { mutableStateOf<List<Long>>(emptyList()) }
     var oldTags by remember { mutableStateOf<List<MonitorTag>>(emptyList()) }
+    var createdMonitorId by remember { mutableStateOf<Long?>(null) }
     var gameOptions by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var pm2Options by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
 
@@ -248,12 +252,31 @@ fun MonitorEditScreen(
             saveError = "Container name is required."
             return
         }
+        if (type == "system-service" && json.str("system_service_name").isBlank()) {
+            saveError = "Service name is required."
+            return
+        }
         if (type == "pm2" && json.str("system_service_name").isBlank()) {
             saveError = "Process name is required."
             return
         }
-        if (type == "snmp" && json.str("snmpVersion", "1") != "3" && json.str("radiusPassword").isBlank()) {
-            saveError = "Community string is required."
+        if (type == "snmp") {
+            val snmpVersion = json.str("snmpVersion", "2c")
+            if (snmpVersion == "3" && json.str("snmpV3Username").isBlank()) {
+                saveError = "SNMPv3 username is required."
+                return
+            }
+            if (snmpVersion != "3" && json.str("radiusPassword").isBlank()) {
+                saveError = "Community string is required."
+                return
+            }
+            if (json.str("snmpOid").isBlank()) {
+                saveError = "SNMP OID is required."
+                return
+            }
+        }
+        if (type == "sftp" && json.str("sshAuthMethod", "password") == "privateKey" && json.str("sshPrivateKey").isBlank()) {
+            saveError = "SSH private key is required."
             return
         }
         if (MonitorCatalog.isDatabase(type) && json.str("databaseConnectionString").isBlank()) {
@@ -269,6 +292,22 @@ fun MonitorEditScreen(
         }
 
         val payload = JSONObject(json.toString())
+        fun parseCsvArray(raw: String): JSONArray {
+            val arr = JSONArray()
+            raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
+            return arr
+        }
+        if (json.has("kafkaBrokersText")) {
+            payload.put("kafkaProducerBrokers", parseCsvArray(json.str("kafkaBrokersText")))
+        }
+        if (json.has("rabbitmqNodesText")) {
+            payload.put("rabbitmqNodes", parseCsvArray(json.str("rabbitmqNodesText")))
+        }
+        if (json.has("acceptedStatusCodesText")) {
+            payload.put("accepted_statuscodes", parseCsvArray(json.str("acceptedStatusCodesText")))
+        }
+        val trimmedHeaders = json.str("headers").trim()
+        payload.put("headers", trimmedHeaders)
         payload.put("notificationIDList", json.optJSONObject("notificationIDList") ?: JSONObject())
         val port = json.str("port").toIntOrNull()?.takeIf { it > 0 }
             ?: MonitorCatalog.defaultPort(type, json.str("subtype"))
@@ -293,21 +332,24 @@ fun MonitorEditScreen(
             payload.put("pushToken", MonitorCatalog.newPushToken())
         }
 
-        val accepted = json.optJSONArray("accepted_statuscodes")
+        val accepted = payload.optJSONArray("accepted_statuscodes")
         if (accepted == null || accepted.length() == 0) {
             val fallback = if (type == "websocket-upgrade") "1000" else "200-299"
             payload.put("accepted_statuscodes", JSONArray().put(fallback))
         }
-        val conditionsText = json.str("conditionsText")
-        if (conditionsText.isNotBlank()) {
-            try {
-                payload.put("conditions", JSONArray(conditionsText))
-            } catch (e: Exception) {
-                saveError = "Conditions must be a valid JSON array."
-                return
+        if (json.has("conditionsText")) {
+            val conditionsText = json.str("conditionsText").trim()
+            if (conditionsText.isEmpty()) {
+                payload.put("conditions", JSONArray())
+            } else {
+                try {
+                    payload.put("conditions", JSONArray(conditionsText))
+                } catch (e: Exception) {
+                    saveError = "Conditions must be a valid JSON array."
+                    return
+                }
             }
         }
-        payload.remove("conditionsText")
 
         if (json.isNull("parent") || json.str("parent").isBlank() || json.str("parent") == "null") {
             payload.put("parent", JSONObject.NULL)
@@ -328,24 +370,37 @@ fun MonitorEditScreen(
             "tags", "path", "pathName", "childrenIDs",
             "forceInactive", "maintenance", "screenshot", "dns_last_result",
             "includeSensitiveData", "responsecheck", "humanReadableInterval",
-            "globalpingdnsresolvetypeoptions", "conditionsText", "hasNotifications",
-            "isParent",
+            "globalpingdnsresolvetypeoptions", "conditionsText", "acceptedStatusCodesText",
+            "kafkaBrokersText", "rabbitmqNodesText", "hasNotifications", "isParent",
         ).forEach { payload.remove(it) }
 
         scope.launch {
             saving = true
             try {
-                val id = if (monitorId == null) {
-                    repository.addMonitor(payload)
+                // Reuse the ID returned by an earlier add if tag syncing failed
+                // and the user retries, so we do not create duplicate monitors.
+                val targetId = monitorId ?: createdMonitorId
+                val id = if (targetId == null) {
+                    repository.addMonitor(payload).also { createdMonitorId = it }
                 } else {
-                    payload.put("id", monitorId)
+                    payload.put("id", targetId)
                     repository.editMonitor(payload)
-                    monitorId
+                    targetId
                 }
                 val newTags = selectedTagIds.mapNotNull { tagId ->
-                    tags.firstOrNull { it.id == tagId }?.let { tag ->
-                        MonitorTag(JSONObject().put("id", tag.id).put("tag_id", tag.id).put("name", tag.name)
-                            .put("color", tag.color).put("value", oldTags.firstOrNull { it.id == tag.id }?.value ?: ""))
+                    val existingTag = oldTags.firstOrNull { it.id == tagId }
+                    val catalogTag = tags.firstOrNull { it.id == tagId }
+                    when {
+                        catalogTag != null -> MonitorTag(
+                            JSONObject()
+                                .put("id", catalogTag.id)
+                                .put("tag_id", catalogTag.id)
+                                .put("name", catalogTag.name)
+                                .put("color", catalogTag.color)
+                                .put("value", existingTag?.value ?: ""),
+                        )
+                        existingTag != null -> existingTag
+                        else -> null
                     }
                 }
                 // A clone starts with no tag rows on the server, so every selected
@@ -373,7 +428,10 @@ fun MonitorEditScreen(
     monitorId?.let { unavailableParents.add(it); markDescendants(it) }
     val groups = monitors.filter { it.type == "group" && it.id !in unavailableParents }
     val parentValue = current.text("parent").let { if (it == "null") "" else it }
-    val statusCodeText = current.csv("accepted_statuscodes").ifBlank { "200-299" }
+    val defaultStatusCode = if (type == "websocket-upgrade") "1000" else "200-299"
+    val statusCodeText = current.rawText("acceptedStatusCodesText") {
+        current.csv("accepted_statuscodes").ifBlank { defaultStatusCode }
+    }
 
     LaunchedEffect(type) {
         if (type == "gamedig" && gameOptions.isEmpty()) {
@@ -592,7 +650,7 @@ fun MonitorEditScreen(
                             )
                             PickerField(
                                 "Body encoding", current.text("httpBodyEncoding", "json"),
-                                listOf("json", "form", "raw").map { it to it },
+                                listOf("json" to "JSON", "form" to "x-www-form-urlencoded", "xml" to "XML"),
                                 { current.set("httpBodyEncoding", it) },
                             )
                         }
@@ -647,8 +705,7 @@ fun MonitorEditScreen(
                         Field("JSON path", current.text("jsonPath", "$"), { current.set("jsonPath", it) }, placeholder = "$.data.status")
                         PickerField(
                             "Operator", current.text("jsonPathOperator", "=="),
-                            listOf("==", "!=", ">", ">=", "<", "<=", "contains", "notContains", "startsWith", "endsWith")
-                                .map { it to it },
+                            listOf("==", "!=", ">", ">=", "<", "<=", "contains").map { it to it },
                             { current.set("jsonPathOperator", it) },
                         )
                         Field("Expected value", current.text("expectedValue"), { current.set("expectedValue", it) })
@@ -680,9 +737,18 @@ fun MonitorEditScreen(
                         Field("Service name", current.text("grpcServiceName"), { current.set("grpcServiceName", it) })
                         Field("Method", current.text("grpcMethod"), { current.set("grpcMethod", it) })
                         SwitchRow("Enable TLS", current.bool("grpcEnableTls"), { current.set("grpcEnableTls", it) })
-                        Field("Proto file", current.text("grpcProtobuf").let { if (it == "true" || it == "false") "" else it }, { current.set("grpcProtobuf", if (it.isBlank()) false else it) }, singleLine = false, minLines = 2, maxLines = 6, supporting = "Paste a .proto definition, or leave empty for server reflection.")
+                        Field(
+                            "Proto file",
+                            current.text("grpcProtobuf").let { if (it == "true" || it == "false") "" else it },
+                            { current.set("grpcProtobuf", it) },
+                            singleLine = false,
+                            minLines = 2,
+                            maxLines = 6,
+                            supporting = "Paste the .proto definition for this gRPC service.",
+                        )
                         Field("Body", current.text("grpcBody"), { current.set("grpcBody", it) }, singleLine = false, minLines = 2, maxLines = 6)
                         Field("Keyword", current.text("keyword"), { current.set("keyword", it) })
+                        SwitchRow("Invert keyword", current.bool("invertKeyword"), { current.set("invertKeyword", it) })
                     }
                 }
             }
@@ -731,7 +797,12 @@ fun MonitorEditScreen(
         if (type == "kafka-producer") {
             item {
                 FormSection("Kafka") {
-                    Field("Brokers", current.csv("kafkaProducerBrokers"), { current.setCsv("kafkaProducerBrokers", it) }, supporting = "Comma-separated host:port list.")
+                    Field(
+                        "Brokers",
+                        current.rawText("kafkaBrokersText") { current.csv("kafkaProducerBrokers") },
+                        { current.setRawText("kafkaBrokersText", it) },
+                        supporting = "Comma-separated host:port list.",
+                    )
                     Field("Topic", current.text("kafkaProducerTopic"), { current.set("kafkaProducerTopic", it) })
                     Field("Message", current.text("kafkaProducerMessage"), { current.set("kafkaProducerMessage", it) }, singleLine = false, minLines = 2, maxLines = 5)
                     SwitchRow("Use SSL", current.bool("kafkaProducerSsl"), { current.set("kafkaProducerSsl", it) })
@@ -759,7 +830,12 @@ fun MonitorEditScreen(
         if (type == "rabbitmq") {
             item {
                 FormSection("RabbitMQ") {
-                    Field("Nodes", current.csv("rabbitmqNodes"), { current.setCsv("rabbitmqNodes", it) }, supporting = "Comma-separated URLs.")
+                    Field(
+                        "Nodes",
+                        current.rawText("rabbitmqNodesText") { current.csv("rabbitmqNodes") },
+                        { current.setRawText("rabbitmqNodesText", it) },
+                        supporting = "Comma-separated URLs.",
+                    )
                     Field("Username", current.text("rabbitmqUsername"), { current.set("rabbitmqUsername", it) })
                     PasswordField("Password", current.text("rabbitmqPassword"), { current.set("rabbitmqPassword", it) })
                 }
@@ -782,12 +858,12 @@ fun MonitorEditScreen(
             item {
                 FormSection("SNMP") {
                     PickerField(
-                        "Version", current.text("snmpVersion", "1"),
+                        "Version", current.text("snmpVersion", "2c"),
                         listOf("1" to "v1", "2c" to "v2c", "3" to "v3"),
                         { current.set("snmpVersion", it) },
                     )
                     Field("OID", current.text("snmpOid"), { current.set("snmpOid", it) }, placeholder = "1.3.6.1.2.1.1.3.0")
-                    if (current.text("snmpVersion") == "3") {
+                    if (current.text("snmpVersion", "2c") == "3") {
                         Field("v3 username", current.text("snmpV3Username"), { current.set("snmpV3Username", it) })
                     } else {
                         PasswordField(
@@ -796,6 +872,13 @@ fun MonitorEditScreen(
                             { current.set("radiusPassword", it) },
                         )
                     }
+                    Field("JSON query", current.text("jsonPath", "$"), { current.set("jsonPath", it) }, placeholder = "$")
+                    PickerField(
+                        "Operator", current.text("jsonPathOperator", "=="),
+                        listOf("==", "!=", ">", ">=", "<", "<=", "contains").map { it to it },
+                        { current.set("jsonPathOperator", it) },
+                    )
+                    Field("Expected value", current.text("expectedValue"), { current.set("expectedValue", it) })
                 }
             }
         }
@@ -806,10 +889,10 @@ fun MonitorEditScreen(
                     Field("Username", current.text("sshUsername"), { current.set("sshUsername", it) })
                     PickerField(
                         "Authentication", current.text("sshAuthMethod", "password"),
-                        listOf("password" to "Password", "key" to "Private key"),
+                        listOf("password" to "Password", "privateKey" to "Private key"),
                         { current.set("sshAuthMethod", it) },
                     )
-                    if (current.text("sshAuthMethod", "password") == "password") {
+                    if (current.text("sshAuthMethod", "password") != "privateKey") {
                         PasswordField("Password", current.text("sshPassword"), { current.set("sshPassword", it) })
                     } else {
                         Field("Private key", current.text("sshPrivateKey"), { current.set("sshPrivateKey", it) }, singleLine = false, minLines = 3, maxLines = 10)
@@ -899,15 +982,18 @@ fun MonitorEditScreen(
             }
         }
 
-        if (type == "http" || type == "keyword" || type == "json-query" || type == "real-browser" ||
-            type == "websocket-upgrade" || type == "globalping"
-        ) {
+        val hasTlsOptions = type == "http" || type == "keyword" || type == "json-query" || type == "real-browser" ||
+            type == "websocket-upgrade" || type == "globalping" ||
+            ((type == "port" || type == "smtp") && current.text("smtpSecurity") in setOf("secure", "starttls"))
+        if (hasTlsOptions) {
             item {
                 FormSection("TLS & response") {
                     SwitchRow("Ignore TLS errors", current.bool("ignoreTls"), { current.set("ignoreTls", it) })
                     SwitchRow("Expiry notification", current.bool("expiryNotification"), { current.set("expiryNotification", it) })
-                    SwitchRow("Domain expiry notification", current.bool("domainExpiryNotification", true), { current.set("domainExpiryNotification", it) })
-                    Field("Max redirects", current.text("maxredirects"), { current.set("maxredirects", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number)
+                    if (type != "port" && type != "smtp") {
+                        SwitchRow("Domain expiry notification", current.bool("domainExpiryNotification", true), { current.set("domainExpiryNotification", it) })
+                        Field("Max redirects", current.text("maxredirects"), { current.set("maxredirects", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number)
+                    }
                 }
             }
         }
@@ -924,7 +1010,7 @@ fun MonitorEditScreen(
                 if (type == "http" || type == "keyword" || type == "json-query" || type == "real-browser" || type == "websocket-upgrade") {
                     Field(
                         "Accepted status codes", statusCodeText,
-                        { current.setCsv("accepted_statuscodes", it) },
+                        { current.setRawText("acceptedStatusCodesText", it) },
                         supporting = "Comma-separated codes or ranges, for example 200-299, 301",
                     )
                     SwitchRow("Save response", current.bool("saveResponse"), { current.set("saveResponse", it) })
@@ -940,10 +1026,11 @@ fun MonitorEditScreen(
                     { current.set("proxyId", it) },
                 )
                 Field(
-                    "Conditions", current.text("conditionsText").ifBlank {
+                    "Conditions",
+                    current.rawText("conditionsText") {
                         current.json.optJSONArray("conditions")?.toString() ?: "[]"
                     },
-                    { current.set("conditionsText", it) },
+                    { current.setRawText("conditionsText", it) },
                     singleLine = false, minLines = 2, maxLines = 6,
                     supporting = "JSON array of conditions. Leave [] for none.",
                 )

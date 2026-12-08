@@ -71,7 +71,7 @@ object MonitorCatalog {
     )
 
     fun usesPort(type: String) = type in setOf(
-        "port", "steam", "gamedig", "mqtt", "radius", "smtp", "snmp", "sip-options", "sftp", "ntp",
+        "port", "dns", "steam", "gamedig", "mqtt", "radius", "smtp", "snmp", "sip-options", "sftp", "ntp",
     )
 
     fun isDatabase(type: String) = type in setOf(
@@ -136,7 +136,7 @@ object MonitorCatalog {
         put("wsSubprotocol", "")
         put("wsIgnoreSecWebsocketAcceptHeader", false)
         put("grpcUrl", "")
-        put("grpcProtobuf", false)
+        put("grpcProtobuf", "")
         put("grpcServiceName", "")
         put("grpcMethod", "")
         put("grpcBody", "")
@@ -184,7 +184,7 @@ object MonitorCatalog {
         put("sshPassphrase", "")
         put("sshAuthMethod", "password")
         put("sftpPath", "")
-        put("smtpSecurity", "starttls")
+        put("smtpSecurity", if (type == "smtp") "starttls" else "nostarttls")
         put("snmpVersion", if (type == "snmp") "2c" else "1")
         put("snmpOid", "")
         put("snmpV3Username", "")

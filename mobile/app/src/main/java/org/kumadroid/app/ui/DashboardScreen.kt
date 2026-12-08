@@ -2,6 +2,7 @@ package org.kumadroid.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
@@ -91,14 +93,23 @@ fun DashboardScreen(
     var error by remember { mutableStateOf("") }
     var refreshing by remember { mutableStateOf(false) }
 
-    val roots = monitors.filter { it.parent == null }
-    val children = monitors.mapNotNull { monitor -> monitor.parent?.let { it to monitor } }
-        .groupBy({ it.first }, { it.second })
+    val groupIds = monitors.filter { it.type == "group" }.mapTo(mutableSetOf()) { it.id }
+    // Treat monitors whose parent is missing or not a known group as top-level roots
+    // so orphaned rows never disappear from the dashboard.
+    val roots = monitors.filter { monitor ->
+        val parent = monitor.parent
+        parent == null || parent == monitor.id || parent !in groupIds
+    }
+    val children = monitors.mapNotNull { monitor ->
+        val parent = monitor.parent
+        if (parent != null && parent != monitor.id && parent in groupIds) parent to monitor else null
+    }.groupBy({ it.first }, { it.second })
     val needle = query.trim().lowercase()
     fun matchesQuery(monitor: Monitor): Boolean = needle.isEmpty() ||
         monitor.name.lowercase().contains(needle) ||
         monitor.displayTarget().lowercase().contains(needle) ||
-        monitor.type.lowercase().contains(needle)
+        monitor.type.lowercase().contains(needle) ||
+        monitor.tags.any { it.name.lowercase().contains(needle) || it.value.lowercase().contains(needle) }
     fun matchesFilter(monitor: Monitor): Boolean {
         val status = statusForMonitor(monitor, heartbeats[monitor.id])
         return when (filter) {
@@ -108,27 +119,33 @@ fun DashboardScreen(
             DashFilter.Paused -> status == -1
         }
     }
-    // Groups may contain other groups. Visibility is resolved recursively so a
-    // matching monitor deep inside nested folders keeps every ancestor visible.
+    // Groups may contain other groups. Visibility is resolved recursively with cycle
+    // protection so a matching monitor deep inside nested folders keeps every ancestor visible.
     val visibleIds = mutableSetOf<Long>()
+    val visiting = mutableSetOf<Long>()
     fun visit(monitor: Monitor, ancestorNameMatches: Boolean): Boolean {
-        if (monitor.type != "group") {
-            val visible = (needle.isEmpty() || ancestorNameMatches || matchesQuery(monitor)) && matchesFilter(monitor)
+        if (!visiting.add(monitor.id)) return false
+        try {
+            if (monitor.type != "group") {
+                val visible = (needle.isEmpty() || ancestorNameMatches || matchesQuery(monitor)) && matchesFilter(monitor)
+                if (visible) visibleIds += monitor.id
+                return visible
+            }
+            val nameMatches = needle.isNotEmpty() &&
+                (monitor.name.lowercase().contains(needle) || monitor.type.lowercase().contains(needle))
+            val inherited = ancestorNameMatches || nameMatches
+            // Visit every child: `any` would stop at the first visible one and hide siblings.
+            var childVisible = false
+            children[monitor.id].orEmpty().forEach { child ->
+                if (visit(child, inherited)) childVisible = true
+            }
+            val showEmpty = needle.isEmpty() && filter == DashFilter.All
+            val visible = childVisible || (filter == DashFilter.All && (nameMatches || showEmpty))
             if (visible) visibleIds += monitor.id
             return visible
+        } finally {
+            visiting.remove(monitor.id)
         }
-        val nameMatches = needle.isNotEmpty() &&
-            (monitor.name.lowercase().contains(needle) || monitor.type.lowercase().contains(needle))
-        val inherited = ancestorNameMatches || nameMatches
-        // Visit every child: `any` would stop at the first visible one and hide siblings.
-        var childVisible = false
-        children[monitor.id].orEmpty().forEach { child ->
-            if (visit(child, inherited)) childVisible = true
-        }
-        val showEmpty = needle.isEmpty() && filter == DashFilter.All
-        val visible = childVisible || (filter == DashFilter.All && (nameMatches || showEmpty))
-        if (visible) visibleIds += monitor.id
-        return visible
     }
     roots.forEach { visit(it, false) }
     val visibleRoots = roots.filter { it.id in visibleIds }
@@ -145,6 +162,7 @@ fun DashboardScreen(
                 IconButton(
                     onClick = {
                         refreshing = true
+                        error = ""
                         scope.launch {
                             try {
                                 repository.refreshAll()
@@ -182,7 +200,10 @@ fun DashboardScreen(
             Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
                 SearchField(query, { query = it })
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     DashFilter.entries.forEach { f ->
                         ChipButton(f.label, filter == f) { filter = f }
                     }
@@ -230,6 +251,7 @@ fun DashboardScreen(
                         onOpen = { onOpenMonitor(monitor.id) },
                         onEdit = { onEditMonitor(monitor.id) },
                         onTogglePause = {
+                            error = ""
                             scope.launch {
                                 try {
                                     if (monitor.active) repository.pauseMonitor(monitor.id) else repository.resumeMonitor(monitor.id)
@@ -302,8 +324,14 @@ private fun MonitorCard(
         }
         if (monitor.tags.isNotEmpty()) {
             Spacer(Modifier.height(9.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                monitor.tags.take(3).forEach { tag -> TagPill(tag.name, tag.color) }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                monitor.tags.take(3).forEach { tag ->
+                    val label = if (tag.value.isNotBlank()) "${tag.name}: ${tag.value}" else tag.name
+                    TagPill(label, tag.color)
+                }
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -351,10 +379,16 @@ private fun MonitorCard(
     }
 }
 
-private fun descendantCheckCount(groupId: Long, childrenByParent: Map<Long, List<Monitor>>): Int =
-    childrenByParent[groupId].orEmpty().sumOf { child ->
-        if (child.type == "group") descendantCheckCount(child.id, childrenByParent) else 1
+private fun descendantCheckCount(
+    groupId: Long,
+    childrenByParent: Map<Long, List<Monitor>>,
+    visited: MutableSet<Long> = mutableSetOf(),
+): Int {
+    if (!visited.add(groupId)) return 0
+    return childrenByParent[groupId].orEmpty().sumOf { child ->
+        if (child.type == "group") descendantCheckCount(child.id, childrenByParent, visited) else 1
     }
+}
 
 @Composable
 private fun GroupCard(
@@ -409,6 +443,7 @@ private fun GroupCard(
                 heartbeats = heartbeats,
                 showBars = showBars,
                 onOpen = onOpen,
+                ancestors = setOf(monitor.id),
             )
         }
     }
@@ -423,8 +458,9 @@ private fun MonitorTreeRow(
     heartbeats: Map<Long, List<Beat>>,
     showBars: Boolean,
     onOpen: (Long) -> Unit,
+    ancestors: Set<Long> = emptySet(),
 ) {
-    if (monitor.id !in visibleIds) return
+    if (monitor.id !in visibleIds || monitor.id in ancestors) return
     val indent = Modifier.padding(start = (depth * 14).dp)
     if (monitor.type == "group") {
         val childChecks = descendantCheckCount(monitor.id, childrenByParent)
@@ -451,8 +487,9 @@ private fun MonitorTreeRow(
                 )
             }
         }
+        val nextAncestors = ancestors + monitor.id
         childrenByParent[monitor.id].orEmpty().forEach { child ->
-            MonitorTreeRow(child, depth + 1, childrenByParent, visibleIds, heartbeats, showBars, onOpen)
+            MonitorTreeRow(child, depth + 1, childrenByParent, visibleIds, heartbeats, showBars, onOpen, nextAncestors)
         }
         return
     }

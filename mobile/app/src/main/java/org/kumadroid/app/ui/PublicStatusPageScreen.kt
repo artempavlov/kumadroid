@@ -156,8 +156,8 @@ fun PublicStatusPageScreen(
             maintenance.optJSONObject(it)?.str("status") == "under-maintenance"
         }
         val overall = when {
-            knownStatuses.isEmpty() -> -1
             maintenanceActive -> KumaStatus.MAINTENANCE
+            knownStatuses.isEmpty() -> -1
             knownStatuses.any { it == KumaStatus.MAINTENANCE } -> KumaStatus.MAINTENANCE
             knownStatuses.any { it == KumaStatus.DOWN || it == KumaStatus.PENDING } -> KumaStatus.DOWN
             else -> KumaStatus.UP
@@ -170,6 +170,9 @@ fun PublicStatusPageScreen(
         }
 
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 28.dp)) {
+            if (error.isNotBlank()) {
+                item { InfoBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down) }
+            }
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -73,6 +73,7 @@ import org.kumadroid.app.data.Monitor
 import org.kumadroid.app.data.dbl
 import org.kumadroid.app.data.num
 import org.kumadroid.app.data.str
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -500,19 +501,20 @@ fun UptimeRing(
 
 fun formatPercent(value: Double): String = when {
     value >= 99.995 -> "100%"
-    value >= 99.0 -> String.format("%.2f%%", value)
-    else -> String.format("%.1f%%", value)
+    value >= 99.0 -> String.format(Locale.US, "%.2f%%", value)
+    else -> String.format(Locale.US, "%.1f%%", value)
 }
 
 @Composable
 fun PingChart(points: List<JSONObject>, height: Int = 180) {
     val values = points.map { it.dbl("avgPing") }
+    val hasData = values.any { it != null }
     val maxValue = max(1.0, values.filterNotNull().maxOrNull() ?: 1.0)
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
     val lineColor = KumaColors.Brand
     val downColor = KumaColors.Down
     Box(Modifier.fillMaxWidth().height(height.dp)) {
-        if (values.all { it == null }) {
+        if (!hasData) {
             Text(
                 "No ping data yet",
                 style = MaterialTheme.typography.bodySmall,
@@ -536,21 +538,29 @@ fun PingChart(points: List<JSONObject>, height: Int = 180) {
                     return@forEachIndexed
                 }
                 val x = pad + if (values.size <= 1) w / 2 else w * index / (values.size - 1).toFloat()
-                val y = pad + h - (min(v, maxValue) / maxValue).toFloat() * h
+                val clamped = v.coerceIn(0.0, maxValue)
+                val y = pad + h - (clamped / maxValue).toFloat() * h
                 val point = Offset(x, y)
-                last?.let { drawLine(lineColor.copy(alpha = 0.9f), it, point, strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round) }
+                val prev = last
+                if (prev != null) {
+                    drawLine(lineColor.copy(alpha = 0.9f), prev, point, strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                } else if (values.getOrNull(index + 1) == null) {
+                    drawCircle(lineColor.copy(alpha = 0.9f), radius = 3.dp.toPx(), center = point)
+                }
                 if (points.getOrNull(index)?.dbl("down") ?: 0.0 > 0.0) {
                     drawCircle(downColor, radius = 3.2.dp.toPx(), center = point)
                 }
                 last = point
             }
         }
-        Text(
-            "${maxValue.roundToInt()} ms",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp),
-        )
+        if (hasData) {
+            Text(
+                "${maxValue.roundToInt()} ms",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp),
+            )
+        }
     }
 }
 
@@ -693,7 +703,7 @@ fun InfoBanner(text: String, modifier: Modifier = Modifier, tone: Color = KumaCo
 
 @Composable
 fun TagPill(text: String, color: String, onClick: (() -> Unit)? = null) {
-    val parsed = runCatching { Color(android.graphics.Color.parseColor(color)) }.getOrElse { Color(0xFF6B7280) }
+    val parsed = runCatching { Color(android.graphics.Color.parseColor(color.trim())) }.getOrElse { Color(0xFF6B7280) }
     Surface(
         color = parsed.copy(alpha = 0.16f),
         shape = RoundedCornerShape(50),

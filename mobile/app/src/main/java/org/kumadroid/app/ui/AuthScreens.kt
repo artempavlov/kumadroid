@@ -243,7 +243,7 @@ fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
             }
         }
         Text(
-            "Connected to ${repository.serverUrl}",
+            if (status == ConnectionStatus.Error) "Server: ${repository.serverUrl}" else "Connected to ${repository.serverUrl}",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -252,7 +252,7 @@ fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
 }
 
 @Composable
-fun SetupScreen(repository: KumaRepository) {
+fun SetupScreen(repository: KumaRepository, onEditServer: () -> Unit) {
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
@@ -308,5 +308,7 @@ fun SetupScreen(repository: KumaRepository) {
                 else Text("Create administrator")
             }
         }
+        Spacer(Modifier.height(14.dp))
+        TextButton(onClick = onEditServer) { Text("Change server") }
     }
 }

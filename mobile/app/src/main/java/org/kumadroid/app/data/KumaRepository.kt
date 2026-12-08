@@ -97,6 +97,9 @@ class KumaRepository(private val context: Context) {
                         statusMessage.value = "Opening session…"
                     }
                     is SocketEvent.Error -> {
+                        if (status.value != ConnectionStatus.Connected) {
+                            status.value = ConnectionStatus.Error
+                        }
                         statusMessage.value = event.message
                         _messages.tryEmit(event.message)
                     }
@@ -494,6 +497,7 @@ class KumaRepository(private val context: Context) {
                 statusMessage.value = "Session expired. Please sign in."
             }
         } catch (e: Exception) {
+            if (manualDisconnect || token != value) return
             status.value = ConnectionStatus.Error
             statusMessage.value = e.message ?: "Login failed"
         }
@@ -505,8 +509,12 @@ class KumaRepository(private val context: Context) {
         val ack = socket.requestObject("login", payload)
         if (ack.bool("tokenRequired")) return false
         if (!ack.bool("ok")) throw KumaException(friendlyServerMessage(ack.str("msg"), "Login failed"))
-        token = ack.str("token")
-        prefs.edit().putString("token", token).putString("username", user).apply()
+        val freshToken = ack.str("token")
+        token = freshToken.ifBlank { null }
+        prefs.edit().apply {
+            if (freshToken.isNotBlank()) putString("token", freshToken) else remove("token")
+            putString("username", user)
+        }.apply()
         username.value = user
         loggedIn.value = true
         needSetup.value = false
@@ -531,8 +539,8 @@ class KumaRepository(private val context: Context) {
         token = null
         prefs.edit().remove("token").apply()
         loggedIn.value = false
-        needSetup.value = false
         socket.disconnect()
+        clearServerState()
         status.value = ConnectionStatus.LoggedOut
         statusMessage.value = "Signed out"
         delay(150)
@@ -657,13 +665,13 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun syncMonitorTags(monitorId: Long, oldTags: List<MonitorTag>, newTags: List<MonitorTag>) {
-        val oldById = oldTags.associateBy { it.id }
+        val oldById = oldTags.groupBy { it.id }
         val newById = newTags.associateBy { it.id }
-        for ((id, old) in oldById) {
+        for ((id, oldRows) in oldById) {
             val new = newById[id]
             if (new == null) {
-                deleteMonitorTag(id, monitorId, old.value)
-            } else if (new.value != old.value) {
+                oldRows.forEach { old -> deleteMonitorTag(id, monitorId, old.value) }
+            } else if (oldRows.none { it.value == new.value }) {
                 editMonitorTag(id, monitorId, new.value)
             }
         }
@@ -691,18 +699,17 @@ class KumaRepository(private val context: Context) {
     suspend fun getSettings(): JSONObject {
         val ack = socket.requestObject("getSettings")
         ensureOk(ack)
-        return ack.optJSONObject("data") ?: JSONObject()
-    }
-
-    /** Loads settings into shared state so screens can read auth mode and other flags. */
-    suspend fun loadSettings(): JSONObject {
-        val data = getSettings()
+        val data = ack.optJSONObject("data") ?: JSONObject()
         settings.value = data
         return data
     }
 
+    /** Loads settings into shared state so screens can read auth mode and other flags. */
+    suspend fun loadSettings(): JSONObject = getSettings()
+
     suspend fun setSettings(data: JSONObject, currentPassword: String? = null) {
         ensureOk(socket.requestObject("setSettings", data, currentPassword))
+        settings.value = JSONObject(data.toString())
     }
 
     suspend fun changePassword(current: String, newPassword: String) {
@@ -719,16 +726,32 @@ class KumaRepository(private val context: Context) {
     suspend fun addStatusPage(title: String, slug: String): String {
         val ack = socket.requestObject("addStatusPage", title, slug)
         ensureOk(ack)
-        refreshStatusPages()
-        return ack.str("slug", slug.lowercase())
+        val createdSlug = ack.str("slug", slug.lowercase())
+        runCatching { upsertStatusPage(createdSlug) }
+        return createdSlug
     }
 
     suspend fun deleteStatusPage(slug: String) {
         ensureOk(socket.requestObject("deleteStatusPage", slug))
-        refreshStatusPages()
+        statusPages.update { current -> current.filterNot { it.slug.equals(slug, ignoreCase = true) } }
     }
 
-    /** The server only sends the status page list after a fresh login, so re-authenticate quietly. */
+    /** Refreshes a single status page entry from `getStatusPage` (works with or without auth). */
+    private suspend fun upsertStatusPage(slug: String, previousSlug: String? = null) {
+        val config = getStatusPageConfig(slug)
+        val id = config.long("id")
+        val updated = StatusPage(id, config)
+        statusPages.update { current ->
+            val filtered = current.filterNot {
+                (id > 0 && it.id == id) ||
+                    it.slug.equals(slug, ignoreCase = true) ||
+                    (previousSlug != null && it.slug.equals(previousSlug, ignoreCase = true))
+            }
+            (filtered + updated).sortedBy { it.title.lowercase() }
+        }
+    }
+
+    /** The server only sends the status page list after a fresh login, so re-authenticate quietly when possible. */
     suspend fun refreshStatusPages() {
         val saved = token ?: prefs.getString("token", null) ?: return
         runCatching {
@@ -753,14 +776,15 @@ class KumaRepository(private val context: Context) {
     ): JSONArray {
         val ack = socket.requestObject("saveStatusPage", slug, config, imageDataUrl, publicGroupList, timeoutMs = 40_000)
         ensureOk(ack)
-        // Saving a page does not push a new statusPageList, so the list screen
-        // would keep showing the old title/slug until the next login.
-        refreshStatusPages()
+        // Saving a page does not push a new statusPageList; update the entry directly
+        // so both normal auth and disableAuth sessions reflect title/slug changes immediately.
+        val nextSlug = config.str("slug", slug)
+        runCatching { upsertStatusPage(nextSlug, previousSlug = slug) }
         return ack.optJSONArray("publicGroupList") ?: JSONArray()
     }
 
     suspend fun fetchImage(path: String): ByteArray = withContext(Dispatchers.IO) {
-        val url = if (path.startsWith("http://") || path.startsWith("https://")) {
+        val url = if (path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true)) {
             path
         } else {
             normalizeUrl(serverUrl).trimEnd('/') + "/" + path.trimStart('/')
@@ -873,7 +897,11 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun addApiKey(name: String, expires: String): String {
-        val ack = socket.requestObject("addAPIKey", JSONObject().put("name", name).put("active", true).put("expires", expires))
+        val payload = JSONObject()
+            .put("name", name)
+            .put("active", true)
+            .put("expires", expires.trim().ifBlank { JSONObject.NULL })
+        val ack = socket.requestObject("addAPIKey", payload)
         ensureOk(ack)
         return ack.str("key")
     }
@@ -894,6 +922,8 @@ class KumaRepository(private val context: Context) {
 
     suspend fun clearStatistics() {
         ensureOk(socket.requestObject("clearStatistics", timeoutMs = 120_000))
+        avgPing.value = emptyMap()
+        uptime.value = emptyMap()
     }
 
     suspend fun shrinkDatabase() {
@@ -1013,28 +1043,42 @@ class KumaRepository(private val context: Context) {
     }
 
     private fun ensureOk(ack: JSONObject) {
-        if (!ack.bool("ok", true)) {
-            throw KumaException(friendlyServerMessage(ack.str("msg"), "Request failed"))
+        if (ack.length() == 0 || !ack.bool("ok", false)) {
+            throw KumaException(friendlyServerMessage(ack.opt("msg"), "Request failed"))
         }
     }
 
     /**
-     * Uptime Kuma returns i18n keys for a few authentication failures instead
-     * of readable text. Translate the known keys and leave every other server
-     * message untouched.
+     * Uptime Kuma returns i18n keys or i18n objects for some failures instead
+     * of plain readable text. Translate the known keys and leave every other
+     * server message untouched.
      */
-    internal fun friendlyServerMessage(message: String, fallback: String): String = when (message) {
-        "authIncorrectCreds" -> "Incorrect username or password."
-        "authInvalidToken" -> "Invalid two-factor authentication code."
-        "authUserInactiveOrDeleted" -> "This account is inactive or has been deleted."
-        "passwordTooWeak" -> "The password is too weak. Use at least 6 characters."
-        else -> message.ifBlank { fallback }
+    internal fun friendlyServerMessage(raw: Any?, fallback: String): String {
+        val message = when (raw) {
+            null, JSONObject.NULL -> ""
+            is String -> raw
+            is JSONObject -> chromeTestMessage(raw, "")
+            else -> raw.toString()
+        }
+        return when (message) {
+            "authIncorrectCreds" -> "Incorrect username or password."
+            "authInvalidToken" -> "Invalid two-factor authentication code."
+            "authUserInactiveOrDeleted" -> "This account is inactive or has been deleted."
+            "passwordTooWeak" -> "The password is too weak. Use at least 6 characters."
+            "2faAlreadyEnabled" -> "Two-factor authentication is already enabled."
+            "tagNotFound" -> "Tag not found."
+            else -> message.ifBlank { fallback }
+        }
     }
 
-    private fun normalizeUrl(raw: String): String {
+    internal fun normalizeUrl(raw: String): String {
         var value = raw.trim()
         if (value.isEmpty()) return value
-        if (!value.startsWith("http://") && !value.startsWith("https://")) value = "http://$value"
+        value = when {
+            value.startsWith("https://", ignoreCase = true) -> "https://" + value.substring(8)
+            value.startsWith("http://", ignoreCase = true) -> "http://" + value.substring(7)
+            else -> "http://$value"
+        }
         return value.trimEnd('/')
     }
 
@@ -1053,8 +1097,8 @@ class KumaRepository(private val context: Context) {
     suspend fun stopCloudflared(password: String) {
         try {
             val ack = socket.request("cloudflared_stop", password, timeoutMs = 1_500).optJSONObject(0)
-            if (ack != null && !ack.optBoolean("ok", true)) {
-                throw KumaException(ack.optString("msg", "Could not stop cloudflared"))
+            if (ack != null && !ack.bool("ok", true)) {
+                throw KumaException(friendlyServerMessage(ack.opt("msg"), "Could not stop cloudflared"))
             }
         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
             // A successful stop does not acknowledge; the server emits the state change instead.
@@ -1063,6 +1107,7 @@ class KumaRepository(private val context: Context) {
 
     suspend fun removeCloudflaredToken() {
         socket.emit("cloudflared_removeToken")
+        cloudflaredToken.value = ""
     }
 
     private fun sortMonitors(list: List<Monitor>): List<Monitor> {

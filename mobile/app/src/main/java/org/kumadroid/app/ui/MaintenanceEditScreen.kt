@@ -42,6 +42,7 @@ import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.str
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val dateTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
 private val displayFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
@@ -154,8 +155,8 @@ fun MaintenanceEditScreen(
             strategy = obj.str("strategy", "single")
             active = obj.bool("active", true)
             cron = obj.str("cron", "30 3 * * *")
-            duration = obj.optInt("durationMinutes", 60).toString()
-            intervalDay = obj.optInt("intervalDay", 1).toString()
+            duration = obj.optInt("durationMinutes", 60).takeIf { it > 0 }?.toString() ?: "60"
+            intervalDay = obj.optInt("intervalDay", 1).takeIf { it > 0 }?.toString() ?: "1"
             timezone = obj.str("timezoneOption", "SAME_AS_SERVER")
             val dates = obj.optJSONArray("dateRange")
             dateStart = normalizeDate(arrayString(dates, 0))
@@ -173,6 +174,7 @@ fun MaintenanceEditScreen(
             if (sourceId != null && sourceId > 0) {
                 selectedMonitors = repository.getMaintenanceMonitorIds(sourceId).toSet()
                 selectedPages = repository.getMaintenanceStatusPageIds(sourceId).toSet()
+                allPages = statusPages.isNotEmpty() && statusPages.all { it.id in selectedPages }
             }
             error = ""
         } catch (e: Exception) {
@@ -180,10 +182,6 @@ fun MaintenanceEditScreen(
         } finally {
             loading = false
         }
-    }
-
-    LaunchedEffect(statusPages, selectedPages) {
-        if (statusPages.isNotEmpty()) allPages = selectedPages.size == statusPages.size
     }
 
     fun build(): JSONObject {
@@ -203,7 +201,15 @@ fun MaintenanceEditScreen(
         )
         obj.put("timeRange", JSONArray().put(parseTime(timeStart)).put(parseTime(timeEnd)))
         obj.put("weekdays", JSONArray().apply { weekdays.sorted().forEach { put(it) } })
-        obj.put("daysOfMonth", JSONArray().apply { daysOfMonth.sorted().forEach { put(it) } })
+        obj.put(
+            "daysOfMonth",
+            JSONArray().apply {
+                val numericDays = daysOfMonth.mapNotNull { it.toIntOrNull() }.sorted()
+                val symbolicDays = daysOfMonth.filter { it.toIntOrNull() == null }.sorted()
+                numericDays.forEach { put(it) }
+                symbolicDays.forEach { put(it) }
+            },
+        )
         return obj
     }
 
@@ -392,7 +398,13 @@ fun MaintenanceEditScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("All status pages", Modifier.weight(1f))
-                            androidx.compose.material3.Switch(checked = allPages, onCheckedChange = { allPages = it })
+                            androidx.compose.material3.Switch(
+                                checked = allPages,
+                                onCheckedChange = { enabled ->
+                                    allPages = enabled
+                                    if (enabled) selectedPages = statusPages.map { it.id }.toSet()
+                                },
+                            )
                         }
                         if (!allPages) {
                             OutlinedButton(onClick = { showPagePicker = true }, modifier = Modifier.fillMaxWidth()) {
@@ -428,12 +440,14 @@ fun MaintenanceEditScreen(
     }
 }
 
-private fun timeLabel(obj: JSONObject?): String {
+internal fun formatMaintenanceTime(obj: JSONObject?): String {
     if (obj == null) return "02:00"
     val h = obj.optInt("hours", 2)
     val m = obj.optInt("minutes", 0)
-    return "%02d:%02d".format(h, m)
+    return String.format(Locale.US, "%02d:%02d", h, m)
 }
+
+private fun timeLabel(obj: JSONObject?): String = formatMaintenanceTime(obj)
 
 @Composable
 private fun SelectionDialog(

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Campaign
@@ -65,6 +67,8 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
     var error by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<JSONObject?>(null) }
     var showEditor by remember { mutableStateOf(false) }
+    var savingEditor by remember { mutableStateOf(false) }
+    var editorError by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf<JSONObject?>(null) }
     var nextCursor by remember { mutableStateOf<String?>(null) }
     var hasMore by remember { mutableStateOf(false) }
@@ -92,7 +96,7 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
         item {
             TopBar("Incidents", subtitle = slug, onBack = onBack, actions = {
-                IconButton(onClick = { editing = null; showEditor = true }) {
+                IconButton(onClick = { editing = null; editorError = ""; showEditor = true }) {
                     Icon(Icons.Default.Add, contentDescription = "New incident")
                 }
             })
@@ -115,14 +119,14 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
                     title = "No incidents yet",
                     message = "Post your first incident to inform status page visitors.",
                     actionLabel = "New incident",
-                    onAction = { editing = null; showEditor = true },
+                    onAction = { editing = null; editorError = ""; showEditor = true },
                 )
             }
         }
         items(incidents, key = { it.optString("id").ifBlank { it.toString() } }) { incident ->
             IncidentCard(
                 incident = incident,
-                onEdit = { editing = incident; showEditor = true },
+                onEdit = { editing = incident; editorError = ""; showEditor = true },
                 onResolve = {
                     val id = incident.optLong("id")
                     if (id <= 0) {
@@ -172,9 +176,14 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
     if (showEditor) {
         IncidentEditorDialog(
             initial = editing,
-            onDismiss = { showEditor = false },
+            saving = savingEditor,
+            error = editorError,
+            onDismiss = { if (!savingEditor) showEditor = false },
             onSave = { payload ->
+                if (savingEditor) return@IncidentEditorDialog
                 scope.launch {
+                    savingEditor = true
+                    editorError = ""
                     try {
                         val id = editing?.optLong("id")
                         if (id != null && id > 0) repository.editIncident(slug, id, payload)
@@ -182,7 +191,9 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
                         showEditor = false
                         load()
                     } catch (e: Exception) {
-                        error = e.message ?: "Could not save incident"
+                        editorError = e.message ?: "Could not save incident"
+                    } finally {
+                        savingEditor = false
                     }
                 }
             },
@@ -283,19 +294,24 @@ private fun IncidentCard(
 @Composable
 private fun IncidentEditorDialog(
     initial: JSONObject?,
+    saving: Boolean,
+    error: String,
     onDismiss: () -> Unit,
     onSave: (JSONObject) -> Unit,
 ) {
-    var title by remember { mutableStateOf(initial?.optString("title").orEmpty()) }
-    var content by remember { mutableStateOf(initial?.optString("content").orEmpty()) }
-    var style by remember { mutableStateOf(initial?.optString("style", "warning") ?: "warning") }
-    var pin by remember { mutableStateOf(initial?.bool("pin", true) ?: true) }
+    var title by remember(initial) { mutableStateOf(initial?.optString("title").orEmpty()) }
+    var content by remember(initial) { mutableStateOf(initial?.optString("content").orEmpty()) }
+    var style by remember(initial) { mutableStateOf(initial?.optString("style", "warning") ?: "warning") }
+    var pin by remember(initial) { mutableStateOf(initial?.bool("pin", true) ?: true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Post incident" else "Edit incident") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -324,16 +340,19 @@ private fun IncidentEditorDialog(
                         Switch(checked = pin, onCheckedChange = { pin = it })
                     }
                 }
+                if (error.isNotBlank()) {
+                    Text(error, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(JSONObject().put("title", title).put("content", content).put("style", style).put("pin", pin))
+                    onSave(JSONObject().put("title", title.trim()).put("content", content.trim()).put("style", style).put("pin", pin))
                 },
-                enabled = title.isNotBlank() && content.isNotBlank(),
-            ) { Text("Save") }
+                enabled = title.isNotBlank() && content.isNotBlank() && !saving,
+            ) { Text(if (saving) "Saving…" else "Save") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") } },
     )
 }

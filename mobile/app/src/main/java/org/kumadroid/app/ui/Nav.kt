@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.saveable.Saver
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 sealed class Screen {
     data object Dashboard : Screen()
@@ -160,7 +161,7 @@ private fun JSONObject.toScreen(): Screen? = when (optString("kind")) {
         cloneFrom = optionalLong("cloneFrom"),
     )
     "monitorEvents" -> Screen.MonitorEvents(optLong("id"), optBoolean("important"))
-    "notificationEdit" -> Screen.NotificationEdit(if (has("draft")) optString("draft") else null)
+    "notificationEdit" -> Screen.NotificationEdit(if (has("draft") && !isNull("draft")) optString("draft") else null)
     "statusPageEdit" -> Screen.StatusPageEdit(optString("slug"))
     "publicStatusPage" -> Screen.PublicStatusPage(optString("slug"))
     "incidents" -> Screen.Incidents(optString("slug"))
@@ -202,8 +203,8 @@ fun beatAgo(millis: Long): String {
 }
 
 fun compactNumber(value: Long): String = when {
-    value >= 1_000_000_000 -> String.format("%.1f GB", value / 1_000_000_000.0)
-    value >= 1_000_000 -> String.format("%.1f MB", value / 1_000_000.0)
-    value >= 1_000 -> String.format("%.1f KB", value / 1_000.0)
+    value >= 1_000_000_000 -> String.format(Locale.US, "%.1f GB", value / 1_000_000_000.0)
+    value >= 1_000_000 -> String.format(Locale.US, "%.1f MB", value / 1_000_000.0)
+    value >= 1_000 -> String.format(Locale.US, "%.1f KB", value / 1_000.0)
     else -> "$value B"
 }

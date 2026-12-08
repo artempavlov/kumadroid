@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,8 +72,16 @@ import org.kumadroid.app.data.long
 import org.kumadroid.app.data.num
 import org.kumadroid.app.data.str
 
+private val nextGroupUid = AtomicLong(1L)
+private val editSlugPattern = Regex("^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
 private data class PageMonitorRef(val id: Long, val sendUrl: Boolean = false, val url: String = "")
-private data class PageGroup(val id: Long?, val name: String, val monitors: List<PageMonitorRef>)
+private data class PageGroup(
+    val id: Long?,
+    val name: String,
+    val monitors: List<PageMonitorRef>,
+    val uid: Long = nextGroupUid.getAndIncrement(),
+)
 
 @Composable
 fun StatusPageEditScreen(
@@ -119,15 +128,35 @@ fun StatusPageEditScreen(
             scope.launch {
                 try {
                     val dataUrl = withContext(Dispatchers.IO) {
-                        val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
-                            BitmapFactory.decodeStream(stream)
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(stream, null, bounds)
+                        }
+                        val maxSide = 512
+                        var sample = 1
+                        while (bounds.outWidth / sample > maxSide * 2 || bounds.outHeight / sample > maxSide * 2) {
+                            sample *= 2
+                        }
+                        val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sample }
+                        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(stream, null, decodeOptions)
                         } ?: throw IllegalArgumentException("This file is not a supported image")
+                        val scaled = if (decoded.width > maxSide || decoded.height > maxSide) {
+                            val ratio = maxSide.toFloat() / maxOf(decoded.width, decoded.height)
+                            val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                            val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                            android.graphics.Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                                if (it !== decoded) decoded.recycle()
+                            }
+                        } else {
+                            decoded
+                        }
                         try {
                             val bytes = ByteArrayOutputStream()
-                            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bytes)
+                            scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bytes)
                             "data:image/png;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
                         } finally {
-                            bitmap.recycle()
+                            scaled.recycle()
                         }
                     }
                     logo = dataUrl
@@ -183,8 +212,10 @@ fun StatusPageEditScreen(
     LaunchedEffect(slug) {
         loading = true
         try {
+            // Always load editable config via Socket.IO `getStatusPage` so private fields
+            // such as `domainNameList` (omitted from public `/api/status-page/:slug`) are preserved.
+            val config = repository.getStatusPageConfig(slug)
             val data = runCatching { repository.fetchStatusPageData(slug) }.getOrNull()
-            val config = data?.optJSONObject("config") ?: repository.getStatusPageConfig(slug)
             applyConfig(config)
             groupsLoaded = if (data == null) {
                 false
@@ -201,8 +232,13 @@ fun StatusPageEditScreen(
 
     fun save() {
         if (saving) return
-        if (title.isBlank() || slugValue.isBlank()) {
+        val normalizedSlug = slugValue.trim().lowercase()
+        if (title.isBlank() || normalizedSlug.isBlank()) {
             error = "Title and slug are required"
+            return
+        }
+        if (!editSlugPattern.matches(normalizedSlug)) {
+            error = "Slug must contain only lowercase letters, digits, and single hyphens between words."
             return
         }
         if (!groupsLoaded) {
@@ -214,7 +250,7 @@ fun StatusPageEditScreen(
             error = ""
             try {
                 val config = JSONObject()
-                    .put("slug", slugValue.trim().lowercase())
+                    .put("slug", normalizedSlug)
                     .put("title", title.trim())
                     .put("description", description)
                     .put("logo", logo.trim())
@@ -251,7 +287,6 @@ fun StatusPageEditScreen(
                 }
                 val saved = repository.saveStatusPage(slug, config, logo.trim(), groupArray)
                 applyGroups(saved)
-                runCatching { repository.refreshStatusPages() }
                 info = "Status page saved"
                 onBack()
             } catch (e: Exception) {
@@ -290,7 +325,14 @@ fun StatusPageEditScreen(
         item {
             FormSection("Page", "Shown in the public header and browser tab.") {
                 Field("Title", title, { title = it })
-                Field("Slug", slugValue, { slugValue = it.lowercase().filter { c -> c.isLetterOrDigit() || c == '-' || c == '_' } })
+                Field(
+                    "Slug",
+                    slugValue,
+                    { slugValue = it.lowercase().filter { c -> c in 'a'..'z' || c in '0'..'9' || c == '-' } },
+                    supporting = if (slugValue.isNotEmpty() && !editSlugPattern.matches(slugValue)) {
+                        "Use lowercase letters, digits, and single hyphens between words."
+                    } else null,
+                )
                 Field("Description", description, { description = it }, singleLine = false, minLines = 2, maxLines = 5)
                 if (logo.startsWith("data:image/")) {
                     Text(
@@ -391,7 +433,7 @@ fun StatusPageEditScreen(
             }
         }
         groups.forEachIndexed { groupIndex, group ->
-            item(key = "group-$groupIndex") {
+            item(key = "group-${group.uid}") {
                 GroupCard(
                     group = group,
                     monitors = monitors,

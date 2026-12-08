@@ -112,6 +112,17 @@ private fun KumaApp(repository: KumaRepository) {
     val loggedIn by repository.loggedIn.collectAsStateWithLifecycle()
     val needSetup by repository.needSetup.collectAsStateWithLifecycle()
     var editingServer by rememberSaveable { mutableStateOf(repository.serverUrl.isBlank()) }
+    var wasLoggedIn by remember { mutableStateOf(false) }
+
+    LaunchedEffect(loggedIn) {
+        if (loggedIn) {
+            editingServer = false
+            wasLoggedIn = true
+        } else if (wasLoggedIn) {
+            wasLoggedIn = false
+            navigator.reset()
+        }
+    }
 
     LaunchedEffect(repository) {
         // Start collecting before bootstrap: an invalid URL reports its error
@@ -135,7 +146,13 @@ private fun KumaApp(repository: KumaRepository) {
                     repository = repository,
                     onConnected = { editingServer = false },
                 )
-                needSetup -> SetupScreen(repository)
+                needSetup -> SetupScreen(
+                    repository = repository,
+                    onEditServer = {
+                        repository.disconnect()
+                        editingServer = true
+                    },
+                )
                 status == ConnectionStatus.Connecting ||
                     status == ConnectionStatus.Error ||
                     (status == ConnectionStatus.Idle && repository.serverUrl.isNotBlank()) -> ConnectingScreen(

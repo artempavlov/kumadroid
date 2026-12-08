@@ -30,4 +30,11 @@ class NavigatorSaverTest {
         assertNotNull(restored)
         assertEquals(navigator.stack.toList(), restored!!.stack.toList())
     }
+
+    @Test
+    fun `restores null notification draft instead of literal null string`() {
+        val restored = NavigatorSaver.restore("""[{"kind":"notificationEdit","draft":null}]""")
+        assertNotNull(restored)
+        assertEquals(listOf(Screen.NotificationEdit(null)), restored!!.stack.toList())
+    }
 }

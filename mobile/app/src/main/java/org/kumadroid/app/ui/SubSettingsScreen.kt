@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Api
@@ -49,6 +51,7 @@ import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.str
 import org.kumadroid.app.data.stringList
+import java.time.LocalDate
 
 object SubSettingsScreen {
     enum class Kind { ApiKeys, DockerHosts, Proxies, RemoteBrowsers, General, Security, Data, About }
@@ -96,16 +99,23 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                 )
             }
         }
-        items(keys) { key ->
+        items(keys, key = { it.long("id") }) { key ->
             val id = key.long("id")
             val active = key.bool("active")
+            val expired = key.str("status").equals("expired", ignoreCase = true)
             KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(key.str("name", "API key #$id"), style = MaterialTheme.typography.titleMedium)
                         Text(
                             buildString {
-                                append(if (active) "Active" else "Disabled")
+                                append(
+                                    when {
+                                        expired -> "Expired"
+                                        active -> "Active"
+                                        else -> "Disabled"
+                                    },
+                                )
                                 val expires = key.str("expires")
                                 if (expires.isNotBlank()) append(" · expires $expires")
                             },
@@ -136,28 +146,45 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
     if (adding) {
         var name by remember { mutableStateOf("") }
         var expires by remember { mutableStateOf("") }
+        var dialogError by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
+        val trimmedExpires = expires.trim()
+        val expiresValid = trimmedExpires.isEmpty() || runCatching { LocalDate.parse(trimmedExpires) }.isSuccess
         AlertDialog(
             onDismissRequest = { if (!busy) adding = false },
             title = { Text("New API key") },
             text = {
-                Column {
-                    Field("Name", name, { name = it })
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Field("Name", name, { name = it; dialogError = "" })
                     Spacer(Modifier.height(10.dp))
-                    Field("Expiry date", expires, { expires = it }, supporting = "Optional. Format YYYY-MM-DD; empty means no expiry.")
+                    Field(
+                        "Expiry date",
+                        expires,
+                        { expires = it; dialogError = "" },
+                        supporting = if (!expiresValid) {
+                            "Use YYYY-MM-DD (for example 2027-12-31) or leave empty."
+                        } else {
+                            "Optional. Format YYYY-MM-DD; empty means no expiry."
+                        },
+                    )
+                    if (dialogError.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(dialogError, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = name.isNotBlank() && !busy,
+                    enabled = name.isNotBlank() && expiresValid && !busy,
                     onClick = {
                         scope.launch {
                             busy = true
+                            dialogError = ""
                             try {
-                                clearKey = repository.addApiKey(name.trim(), expires.trim())
+                                clearKey = repository.addApiKey(name.trim(), trimmedExpires)
                                 adding = false
                             } catch (e: Exception) {
-                                error = e.message ?: "Could not create key"
+                                dialogError = e.message ?: "Could not create key"
                             } finally {
                                 busy = false
                             }
@@ -165,7 +192,7 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                     },
                 ) { Text(if (busy) "Creating…" else "Create") }
             },
-            dismissButton = { TextButton(onClick = { adding = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { adding = false }) { Text("Cancel") } },
         )
     }
 
@@ -241,7 +268,7 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 )
             }
         }
-        items(hosts) { host ->
+        items(hosts, key = { it.long("id") }) { host ->
             KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -271,26 +298,26 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
 
     if (creating || editing != null) {
         val target = editing
-        LaunchedEffect(creating, editing) { error = "" }
         var name by remember(target?.toString(), creating) { mutableStateOf(target?.str("name") ?: "") }
         var type by remember(target?.toString(), creating) { mutableStateOf(target?.str("dockerType") ?: "socket") }
         var daemon by remember(target?.toString(), creating) {
             mutableStateOf(target?.str("dockerDaemon") ?: "/var/run/docker.sock")
         }
+        var dialogError by remember(target?.toString(), creating) { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!busy) { creating = false; editing = null } },
             title = { Text(if (target == null) "New Docker host" else "Edit Docker host") },
             text = {
-                Column {
-                    Field("Name", name, { name = it })
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Field("Name", name, { name = it; dialogError = "" })
                     Spacer(Modifier.height(10.dp))
                     PickerField("Connection type", type, listOf("socket" to "Unix socket", "tcp" to "TCP"), { type = it })
                     Spacer(Modifier.height(10.dp))
-                    Field("Docker daemon", daemon, { daemon = it }, supporting = "For example /var/run/docker.sock or tcp://host:2375")
-                    if (error.isNotBlank()) {
+                    Field("Docker daemon", daemon, { daemon = it; dialogError = "" }, supporting = "For example /var/run/docker.sock or tcp://host:2375")
+                    if (dialogError.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(error, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
+                        Text(dialogError, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
@@ -300,14 +327,14 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     onClick = {
                         scope.launch {
                             busy = true
-                            error = ""
+                            dialogError = ""
                             try {
                                 val body = JSONObject().put("name", name.trim()).put("dockerType", type).put("dockerDaemon", daemon.trim())
                                 repository.saveDockerHost(body, target?.long("id"))
                                 creating = false
                                 editing = null
                             } catch (e: Exception) {
-                                error = e.message ?: "Could not save host"
+                                dialogError = e.message ?: "Could not save host"
                             } finally {
                                 busy = false
                             }
@@ -315,7 +342,7 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     },
                 ) { Text(if (busy) "Saving…" else "Save") }
             },
-            dismissButton = { TextButton(onClick = { creating = false; editing = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { creating = false; editing = null }) { Text("Cancel") } },
         )
     }
 
@@ -361,7 +388,7 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                 )
             }
         }
-        items(proxies) { proxy ->
+        items(proxies, key = { it.long("id") }) { proxy ->
             KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -389,7 +416,6 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
 
     if (creating || editing != null) {
         val target = editing
-        LaunchedEffect(creating, editing) { error = "" }
         var protocol by remember(target?.toString(), creating) { mutableStateOf(target?.str("protocol") ?: "http") }
         var host by remember(target?.toString(), creating) { mutableStateOf(target?.str("host") ?: "") }
         var port by remember(target?.toString(), creating) { mutableStateOf(target?.str("port") ?: "") }
@@ -399,6 +425,7 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
         var active by remember(target?.toString(), creating) { mutableStateOf(target?.bool("active") ?: true) }
         var isDefault by remember(target?.toString(), creating) { mutableStateOf(target?.bool("default") ?: false) }
         var applyExisting by remember(target?.toString(), creating) { mutableStateOf(target?.bool("applyExisting") ?: false) }
+        var dialogError by remember(target?.toString(), creating) { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         val portNumber = port.toIntOrNull()
         val portValid = portNumber != null && portNumber in 1..65535
@@ -406,15 +433,15 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
             onDismissRequest = { if (!busy) { creating = false; editing = null } },
             title = { Text(if (target == null) "New proxy" else "Edit proxy") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     PickerField(
                         "Protocol", protocol,
                         listOf("http", "https", "socks", "socks5", "socks5h", "socks4").map { it to it.uppercase() },
                         { protocol = it },
                     )
-                    Field("Host", host, { host = it })
+                    Field("Host", host, { host = it; dialogError = "" })
                     Field(
-                        "Port", port, { port = it.filter(Char::isDigit) },
+                        "Port", port, { port = it.filter(Char::isDigit); dialogError = "" },
                         supporting = if (port.isNotBlank() && !portValid) "Enter a port from 1 to 65535." else null,
                         keyboardType = KeyboardType.Number,
                     )
@@ -426,9 +453,9 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                     SwitchRow("Active", active, { active = it })
                     SwitchRow("Default proxy", isDefault, { isDefault = it })
                     SwitchRow("Apply to existing monitors", applyExisting, { applyExisting = it })
-                    if (error.isNotBlank()) {
+                    if (dialogError.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(error, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
+                        Text(dialogError, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
@@ -438,7 +465,7 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                     onClick = {
                         scope.launch {
                             busy = true
-                            error = ""
+                            dialogError = ""
                             try {
                                 val body = JSONObject()
                                     .put("protocol", protocol)
@@ -454,7 +481,7 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 creating = false
                                 editing = null
                             } catch (e: Exception) {
-                                error = e.message ?: "Could not save proxy"
+                                dialogError = e.message ?: "Could not save proxy"
                             } finally {
                                 busy = false
                             }
@@ -462,7 +489,7 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                     },
                 ) { Text(if (busy) "Saving…" else "Save") }
             },
-            dismissButton = { TextButton(onClick = { creating = false; editing = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { creating = false; editing = null }) { Text("Cancel") } },
         )
     }
 
@@ -510,7 +537,7 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                 )
             }
         }
-        items(browsers) { browser ->
+        items(browsers, key = { it.long("id") }) { browser ->
             KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -537,29 +564,29 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
 
     if (creating || editing != null) {
         val target = editing
-        LaunchedEffect(creating, editing) { error = "" }
         var name by remember(target?.toString(), creating) { mutableStateOf(target?.str("name") ?: "") }
         var url by remember(target?.toString(), creating) { mutableStateOf(target?.str("url") ?: "") }
+        var dialogError by remember(target?.toString(), creating) { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         val trimmedUrl = url.trim()
-        val urlValid = trimmedUrl.matches(Regex("^https?://[^\\s/]+(/\\S*)?$", RegexOption.IGNORE_CASE))
+        val urlValid = isValidRemoteBrowserUrl(trimmedUrl)
         AlertDialog(
             onDismissRequest = { if (!busy) { creating = false; editing = null } },
             title = { Text(if (target == null) "New remote browser" else "Edit remote browser") },
             text = {
-                Column {
-                    Field("Name", name, { name = it })
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Field("Name", name, { name = it; dialogError = "" })
                     Field(
-                        "Browser URL", url, { url = it },
+                        "Browser URL", url, { url = it; dialogError = "" },
                         supporting = if (url.isNotBlank() && !urlValid) {
-                            "Enter a full URL including the host, for example http://chrome:3000"
+                            "Enter a full WebSocket or HTTP URL, for example ws://chrome:3000"
                         } else {
-                            "For example http://chrome:3000"
+                            "For example ws://chrome:3000 or wss://chrome.browserless.io?token=..."
                         },
                     )
-                    if (error.isNotBlank()) {
+                    if (dialogError.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(error, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
+                        Text(dialogError, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
@@ -569,13 +596,13 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                     onClick = {
                         scope.launch {
                             busy = true
-                            error = ""
+                            dialogError = ""
                             try {
                                 repository.saveRemoteBrowser(JSONObject().put("name", name.trim()).put("url", trimmedUrl), target?.long("id"))
                                 creating = false
                                 editing = null
                             } catch (e: Exception) {
-                                error = e.message ?: "Could not save browser"
+                                dialogError = e.message ?: "Could not save browser"
                             } finally {
                                 busy = false
                             }
@@ -583,7 +610,7 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                     },
                 ) { Text(if (busy) "Saving…" else "Save") }
             },
-            dismissButton = { TextButton(onClick = { creating = false; editing = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { creating = false; editing = null }) { Text("Cancel") } },
         )
     }
 
@@ -601,3 +628,7 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
         }
     }
 }
+
+private val remoteBrowserUrlPattern = Regex("^(https?|wss?)://[^\\s/?#]+([/?#]\\S*)?$", RegexOption.IGNORE_CASE)
+
+internal fun isValidRemoteBrowserUrl(url: String): Boolean = remoteBrowserUrlPattern.matches(url.trim())

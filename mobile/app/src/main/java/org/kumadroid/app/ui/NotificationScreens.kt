@@ -22,7 +22,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -238,27 +237,14 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
                     Column(Modifier.weight(1f)) {
                         Text(notification.str("name", "Notification"), style = MaterialTheme.typography.titleMedium)
                         Text(notification.str("type"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            buildString {
-                                append(if (notification.bool("active")) "Active" else "Disabled")
-                                if (notification.bool("isDefault")) append(" · default")
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (notification.bool("isDefault")) {
+                            Text(
+                                "Default for new monitors",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    Switch(
-                        checked = notification.bool("active"),
-                        onCheckedChange = { enabled ->
-                            scope.launch {
-                                try {
-                                    repository.saveNotification(JSONObject(notification.toString()).put("active", enabled), notification.long("id"))
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Could not update notification"
-                                }
-                            }
-                        },
-                    )
                     IconButton(onClick = { onEdit(notification) }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
                     IconButton(onClick = { deleting = notification }) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
@@ -311,7 +297,6 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
     var config by remember(draft) { mutableStateOf(initial) }
     var type by remember(draft) { mutableStateOf(initial.str("type", "telegram")) }
     var name by remember(draft) { mutableStateOf(initial.str("name")) }
-    var active by remember(draft) { mutableStateOf(initial.bool("active", true)) }
     var isDefault by remember(draft) { mutableStateOf(initial.bool("isDefault")) }
     var applyExisting by remember(draft) { mutableStateOf(initial.bool("applyExisting")) }
     var rawMode by remember(draft) { mutableStateOf(notificationFields[initial.str("type")].isNullOrEmpty()) }
@@ -325,16 +310,16 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
         if (rawMode) {
             val parsed = JSONObject(rawText)
             parsed.put("type", type)
-            parsed.put("name", name)
-            parsed.put("active", active)
+            parsed.put("name", name.trim())
+            parsed.put("active", true)
             parsed.put("isDefault", isDefault)
             parsed.put("applyExisting", applyExisting)
             return parsed
         }
         val out = JSONObject(config.toString())
         out.put("type", type)
-        out.put("name", name)
-        out.put("active", active)
+        out.put("name", name.trim())
+        out.put("active", true)
         out.put("isDefault", isDefault)
         out.put("applyExisting", applyExisting)
         // Numeric fields are edited as text so a minus sign can be typed.
@@ -431,31 +416,26 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
             FormSection("Provider") {
                 Field("Name", name, { name = it })
                 PickerField("Type", type, notificationTypes.map { it to it }, {
+                    val wasRawMode = rawMode
                     type = it
-                    config = JSONObject(config.toString()).put("type", it)
-                    rawMode = notificationFields[it].isNullOrEmpty()
-                    if (!rawMode) {
-                        // Keep any fields typed in raw mode that guided fields do not cover.
-                        runCatching { JSONObject(rawText) }.getOrNull()?.let { parsed ->
-                            parsed.put("type", it)
-                            config = parsed
-                        }
+                    val nextConfig = if (wasRawMode) {
+                        // Preserve edits typed in raw mode when switching provider types.
+                        runCatching { JSONObject(rawText) }.getOrElse { JSONObject(config.toString()) }
+                    } else {
+                        JSONObject(config.toString())
                     }
-                    rawText = config.toString(2)
+                    nextConfig.put("type", it)
+                    config = nextConfig
+                    rawMode = notificationFields[it].isNullOrEmpty()
+                    rawText = nextConfig.toString(2)
                 })
-                SwitchRow("Active", active, { active = it })
                 SwitchRow("Default for new monitors", isDefault, { isDefault = it })
-                if (draft != null) {
-                    SwitchRow("Apply to existing monitors", applyExisting, { applyExisting = it })
-                }
+                SwitchRow("Apply to existing monitors", applyExisting, { applyExisting = it })
             }
         }
-        if (fields.isNotEmpty()) {
+        if (fields.isNotEmpty() && !rawMode) {
             item {
                 FormSection("Configuration") {
-                    if (rawMode) {
-                        OutlinedButton(onClick = { useGuidedFields() }) { Text("Use guided fields") }
-                    }
                     fields.forEach { field ->
                         val value = config.str(field.key)
                         if (field.toggle) {
@@ -490,6 +470,9 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
         if (rawMode) {
             item {
                 FormSection("Raw JSON") {
+                    if (fields.isNotEmpty()) {
+                        OutlinedButton(onClick = { useGuidedFields() }) { Text("Use guided fields") }
+                    }
                     Text(
                         "All provider fields are supported here. Use the exact field names accepted by the server.",
                         style = MaterialTheme.typography.bodySmall,

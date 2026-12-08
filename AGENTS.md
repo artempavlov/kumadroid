@@ -53,6 +53,13 @@ absolute paths into project configuration.
 - Push monitors need a 32-character `pushToken`; the server does not generate one for clients.
 - A session token belongs to one server. `KumaRepository.configureServer` clears the stored token
   when the server address changes, so it is never replayed against a different host.
+- `KumaSocket` uses an unbounded event channel so `afterLogin` bursts on servers with many monitors
+  never drop initial lists (`monitorList`, `statusPageList`, `notificationList`, `maintenanceList`).
+- Load editable status page config from Socket.IO `getStatusPage` (`toJSON`), not only
+  `/api/status-page/:slug` (`toPublicJSON`), because the public endpoint omits `domainNameList`.
+- SFTP key authentication expects `sshAuthMethod = "privateKey"`, TCP `port` defaults
+  `smtpSecurity` to `"nostarttls"`, remote browsers use WebSocket endpoints (`ws://`/`wss://`), and
+  non-expiring API keys must send `expires: null` rather than `""`.
 
 ## UI conventions
 

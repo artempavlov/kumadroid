@@ -54,11 +54,12 @@ import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.runtimeLabel
 import org.kumadroid.app.data.str
+import java.util.Locale
 
 private fun formatBytes(bytes: Long): String = when {
-    bytes >= 1024L * 1024 * 1024 -> String.format("%.2f GB", bytes / (1024.0 * 1024 * 1024))
-    bytes >= 1024L * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024))
-    bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
+    bytes >= 1024L * 1024 * 1024 -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024 * 1024))
+    bytes >= 1024L * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024))
+    bytes >= 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
     else -> "$bytes B"
 }
 
@@ -182,9 +183,11 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
             }
         }
         item {
+            val retentionValue = retentionDays.toIntOrNull()
+            val retentionValid = retentionValue != null && retentionValue >= 0
             val needsPassword = s.bool("disableAuth") && !authWasDisabled
             Button(
-                enabled = !saving && (!needsPassword || currentPassword.isNotBlank()),
+                enabled = !saving && retentionValid && (!needsPassword || currentPassword.isNotBlank()),
                 onClick = {
                     scope.launch {
                         saving = true
@@ -192,7 +195,7 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         toast = ""
                         try {
                             val next = JSONObject(s.toString())
-                            next.put("keepDataPeriodDays", retentionDays.toIntOrNull() ?: 180)
+                            next.put("keepDataPeriodDays", retentionValue ?: 180)
                             next.put("tlsExpiryNotifyDays", parseInts(tlsDays))
                             next.put("domainExpiryNotifyDays", parseInts(domainDays))
                             repository.setSettings(next, currentPassword.takeIf { needsPassword })
@@ -240,6 +243,8 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     var preparing by remember { mutableStateOf(false) }
     var disabling by remember { mutableStateOf(false) }
     var disablePassword by remember { mutableStateOf("") }
+    var disableError by remember { mutableStateOf("") }
+    var setupDialogError by remember { mutableStateOf("") }
     var disableBusy by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     var disconnectBusy by remember { mutableStateOf(false) }
@@ -323,6 +328,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     setupUri = repository.prepare2FA(faPassword)
                                     token = ""
                                     tokenValid = false
+                                    setupDialogError = ""
                                 } catch (e: Exception) {
                                     error = e.message ?: "Could not start 2FA setup"
                                 } finally {
@@ -334,10 +340,12 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     ) { Text(if (preparing) "Preparing…" else "Set up authenticator") }
                 }
                 if (twoFa == true) {
-                    PasswordField("Account password", faPassword, { faPassword = it })
                     OutlinedButton(
-                        enabled = faPassword.isNotBlank(),
-                        onClick = { disabling = true },
+                        onClick = {
+                            disablePassword = ""
+                            disableError = ""
+                            disabling = true
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Disable 2FA") }
                 }
@@ -411,12 +419,12 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         onClick = {
                             scope.launch {
                                 verifying = true
-                                error = ""
+                                setupDialogError = ""
                                 try {
                                     tokenValid = repository.verifyToken(token, faPassword)
-                                    if (!tokenValid) error = "The code is not valid. Check the device clock and try again."
+                                    if (!tokenValid) setupDialogError = "The code is not valid. Check the device clock and try again."
                                 } catch (e: Exception) {
-                                    error = e.message ?: "Could not verify code"
+                                    setupDialogError = e.message ?: "Could not verify code"
                                 } finally {
                                     verifying = false
                                 }
@@ -427,8 +435,8 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     if (tokenValid) {
                         Text("Code verified. Enable 2FA to finish.", color = KumaColors.Up, style = MaterialTheme.typography.bodySmall)
                     }
-                    if (error.isNotBlank()) {
-                        Text(error, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
+                    if (setupDialogError.isNotBlank()) {
+                        Text(setupDialogError, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
@@ -438,7 +446,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     onClick = {
                         scope.launch {
                             enabling = true
-                            error = ""
+                            setupDialogError = ""
                             try {
                                 repository.save2FA(faPassword)
                                 twoFa = true
@@ -446,7 +454,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 faPassword = ""
                                 toast = "Two-factor authentication enabled."
                             } catch (e: Exception) {
-                                error = e.message ?: "Could not enable 2FA"
+                                setupDialogError = e.message ?: "Could not enable 2FA"
                             } finally {
                                 enabling = false
                             }
@@ -454,22 +462,22 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     },
                 ) { Text(if (enabling) "Enabling…" else "Enable 2FA") }
             },
-            dismissButton = { TextButton(onClick = { setupUri = null }) { Text("Close") } },
+            dismissButton = { TextButton(enabled = !enabling, onClick = { setupUri = null }) { Text("Close") } },
         )
     }
 
     if (disabling) {
         AlertDialog(
-            onDismissRequest = { if (!disableBusy) disabling = false },
+            onDismissRequest = { if (!disableBusy) { disabling = false; disablePassword = ""; disableError = "" } },
             title = { Text("Disable 2FA?") },
             text = {
                 Column {
                     Text("Future sign-ins will only require your password.")
                     Spacer(Modifier.height(8.dp))
-                    PasswordField("Account password", disablePassword, { disablePassword = it })
-                    if (error.isNotBlank()) {
+                    PasswordField("Account password", disablePassword, { disablePassword = it; disableError = "" })
+                    if (disableError.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
-                        Text(error, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
+                        Text(disableError, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
@@ -479,7 +487,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     onClick = {
                         scope.launch {
                             disableBusy = true
-                            error = ""
+                            disableError = ""
                             try {
                                 repository.disable2FA(disablePassword)
                                 twoFa = false
@@ -488,7 +496,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 disabling = false
                                 toast = "Two-factor authentication disabled."
                             } catch (e: Exception) {
-                                error = e.message ?: "Could not disable 2FA"
+                                disableError = e.message ?: "Could not disable 2FA"
                             } finally {
                                 disableBusy = false
                             }
@@ -497,7 +505,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 ) { Text(if (disableBusy) "Disabling…" else "Disable") }
             },
             dismissButton = {
-                TextButton(onClick = { if (!disableBusy) disabling = false }) { Text("Cancel") }
+                TextButton(enabled = !disableBusy, onClick = { disabling = false; disablePassword = ""; disableError = "" }) { Text("Cancel") }
             },
         )
     }
@@ -506,6 +514,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
 @Composable
 fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val serverInfo by repository.serverInfo.collectAsStateWithLifecycle()
     var settings by remember { mutableStateOf<JSONObject?>(null) }
     var retention by remember { mutableStateOf("180") }
     var databaseSize by remember { mutableStateOf<Long?>(null) }
@@ -580,7 +589,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         item {
             FormSection("Database") {
                 InfoRow("Database size", databaseSize?.let(::formatBytes) ?: "—")
-                InfoRow("Database type", repository.serverInfo.value?.dbType?.ifBlank { "unknown" } ?: "unknown")
+                InfoRow("Database type", serverInfo.dbType.ifBlank { "unknown" })
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
@@ -632,6 +641,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 error = ""
                 try {
                     repository.clearStatistics()
+                    loadSize()
                     toast = "Statistics cleared."
                 } catch (e: Exception) {
                     error = e.message ?: "Could not clear statistics"

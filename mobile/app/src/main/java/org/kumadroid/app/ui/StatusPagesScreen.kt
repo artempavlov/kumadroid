@@ -123,6 +123,7 @@ fun StatusPagesScreen(
             destructive = true,
             onDismiss = { deleteTarget = null },
             onConfirm = {
+                error = ""
                 scope.launch {
                     try {
                         repository.deleteStatusPage(page.slug)
@@ -225,10 +226,13 @@ private fun StatusPageCard(
     }
 }
 
+private val statusPageSlugPattern = Regex("^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
 @Composable
 private fun AddStatusPageDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit) {
     var title by remember { mutableStateOf("") }
     var slug by remember { mutableStateOf("") }
+    val slugValid = statusPageSlugPattern.matches(slug)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New status page") },
@@ -238,16 +242,20 @@ private fun AddStatusPageDialog(onDismiss: () -> Unit, onAdd: (String, String) -
                 Field(
                     "Slug",
                     slug,
-                    { value -> slug = value.lowercase().filter { it.isLetterOrDigit() || it == '-' || it == '_' } },
+                    { value -> slug = value.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' } },
                     placeholder = "service-status",
-                    supporting = "Used in the public URL /status/service-status",
+                    supporting = if (slug.isNotEmpty() && !slugValid) {
+                        "Use lowercase letters, digits, and single hyphens between words."
+                    } else {
+                        "Used in the public URL /status/service-status"
+                    },
                 )
             }
         },
         confirmButton = {
             Button(
                 onClick = { onAdd(title.trim(), slug.trim()) },
-                enabled = title.isNotBlank() && slug.isNotBlank(),
+                enabled = title.isNotBlank() && slugValid,
                 shape = RoundedCornerShape(50),
             ) { Text("Create") }
         },

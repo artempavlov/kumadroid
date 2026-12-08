@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -112,13 +114,14 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
         val tag = editing
         var name by remember(tag?.id, creating) { mutableStateOf(tag?.name ?: "") }
         var color by remember(tag?.id, creating) { mutableStateOf(tag?.color ?: tagColors.first()) }
+        var dialogError by remember(tag?.id, creating) { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!busy) { creating = false; editing = null } },
             title = { Text(if (tag == null) "New tag" else "Edit tag") },
             text = {
-                Column {
-                    Field("Name", name, { name = it })
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Field("Name", name, { name = it; dialogError = "" })
                     Spacer(Modifier.height(12.dp))
                     Text("Color", style = MaterialTheme.typography.labelMedium)
                     Spacer(Modifier.height(6.dp))
@@ -132,7 +135,7 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     .padding(2.dp),
                             ) {
                                 androidx.compose.material3.Surface(
-                                    onClick = { color = hex },
+                                    onClick = { color = hex; dialogError = "" },
                                     shape = androidx.compose.foundation.shape.CircleShape,
                                     color = parsed,
                                     border = if (color == hex) androidx.compose.foundation.BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else null,
@@ -142,10 +145,10 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Field("Custom color", color, { color = it }, placeholder = "#4b5563")
-                    if (error.isNotBlank()) {
+                    Field("Custom color", color, { color = it; dialogError = "" }, placeholder = "#4b5563")
+                    if (dialogError.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(error, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
+                        Text(dialogError, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
@@ -155,18 +158,18 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     onClick = {
                         val value = color.trim()
                         if (!tagColorPattern.matches(value)) {
-                            error = "Use a color in #RRGGBB format."
+                            dialogError = "Use a color in #RRGGBB format."
                         } else {
                             scope.launch {
                                 busy = true
-                                error = ""
+                                dialogError = ""
                                 try {
                                     if (tag == null) repository.addTag(name.trim(), value)
                                     else repository.editTag(tag.id, name.trim(), value)
                                     creating = false
                                     editing = null
                                 } catch (e: Exception) {
-                                    error = e.message ?: "Could not save tag"
+                                    dialogError = e.message ?: "Could not save tag"
                                 } finally {
                                     busy = false
                                 }
@@ -175,7 +178,9 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     },
                 ) { Text(if (busy) "Saving…" else "Save") }
             },
-            dismissButton = { TextButton(onClick = { creating = false; editing = null }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { creating = false; editing = null }) { Text("Cancel") }
+            },
         )
     }
 

@@ -77,6 +77,7 @@ fun MaintenancesScreen(
                 onDelete = { deleteTarget = maintenance },
                 onClone = { onClone(maintenance.id) },
                 onToggle = {
+                    error = ""
                     scope.launch {
                         try {
                             if (maintenance.active) repository.pauseMaintenance(maintenance.id)
@@ -97,6 +98,7 @@ fun MaintenancesScreen(
             confirmLabel = "Delete",
             destructive = true,
             onConfirm = {
+                error = ""
                 scope.launch {
                     try {
                         repository.deleteMaintenance(target.id)
@@ -145,9 +147,14 @@ private fun MaintenanceCard(
                     color = KumaColors.Brand,
                     modifier = Modifier.padding(top = 4.dp),
                 )
-                if (start.isNotBlank()) {
+                if (start.isNotBlank() || end.isNotBlank()) {
+                    val rangeLabel = when {
+                        start.isNotBlank() && end.isNotBlank() -> "$start → $end"
+                        start.isNotBlank() -> "From $start"
+                        else -> "Until $end"
+                    }
                     Text(
-                        "$start → $end",
+                        rangeLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),

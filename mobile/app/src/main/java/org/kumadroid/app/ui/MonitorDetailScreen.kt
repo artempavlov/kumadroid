@@ -4,9 +4,12 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -75,6 +78,7 @@ import org.kumadroid.app.data.str
 
 private data class ChartPeriod(val label: String, val hours: Int)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MonitorDetailScreen(
     repository: KumaRepository,
@@ -123,7 +127,7 @@ fun MonitorDetailScreen(
         }
     } else ""
 
-    LaunchedEffect(pushUrl, pushLanguage) {
+    LaunchedEffect(pushUrl, pushLanguage, monitor?.interval) {
         if (pushUrl.isBlank()) return@LaunchedEffect
         pushCode = ""
         pushCodeError = ""
@@ -156,10 +160,16 @@ fun MonitorDetailScreen(
         }
         try {
             val bytes = repository.fetchImage(screenshotPath)
-            screenshot = withContext(Dispatchers.IO) {
+            val decoded = withContext(Dispatchers.IO) {
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             }
-            screenshotError = ""
+            if (decoded != null) {
+                screenshot = decoded
+                screenshotError = ""
+            } else {
+                screenshot = null
+                screenshotError = "Could not decode screenshot"
+            }
         } catch (e: Exception) {
             screenshot = null
             screenshotError = e.message ?: "Could not load screenshot"
@@ -173,6 +183,8 @@ fun MonitorDetailScreen(
 
     LaunchedEffect(monitorId, historyHours) {
         loadingHistory = true
+        history = emptyList()
+        error = ""
         try {
             history = repository.getMonitorBeats(monitorId, historyHours)
         } catch (e: Exception) {
@@ -182,6 +194,7 @@ fun MonitorDetailScreen(
         }
     }
     LaunchedEffect(monitorId, chartHours) {
+        chart = emptyList()
         try {
             chart = repository.getChartData(monitorId, chartHours)
         } catch (e: Exception) {
@@ -273,10 +286,14 @@ fun MonitorDetailScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                StatusPill(status, if (!monitor.active) "Paused" else statusLabel(status))
-                                if (monitor.json.bool("maintenance")) {
-                                    Spacer(Modifier.width(6.dp))
-                                    StatusPill(KumaStatus.MAINTENANCE, "Maintenance")
+                                if (!monitor.active) {
+                                    StatusPill(-1, "Paused")
+                                    if (monitor.json.bool("maintenance")) {
+                                        Spacer(Modifier.width(6.dp))
+                                        StatusPill(KumaStatus.MAINTENANCE, "Maintenance")
+                                    }
+                                } else {
+                                    StatusPill(status, statusLabel(status))
                                 }
                             }
                             if (monitor.displayTarget().isNotBlank()) {
@@ -300,8 +317,14 @@ fun MonitorDetailScreen(
                     }
                     if (monitor.tags.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            monitor.tags.forEach { tag -> TagPill(tag.name, tag.color) }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            monitor.tags.forEach { tag ->
+                                val label = if (tag.value.isNotBlank()) "${tag.name}: ${tag.value}" else tag.name
+                                TagPill(label, tag.color)
+                            }
                         }
                     }
                     Spacer(Modifier.height(14.dp))
@@ -457,7 +480,10 @@ fun MonitorDetailScreen(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         chartPeriods.forEach { p ->
                             ChipButton(p.label, chartHours == p.hours) { chartHours = p.hours }
                         }
@@ -532,8 +558,8 @@ fun MonitorDetailScreen(
                         InfoRow("Issuer", issuer)
                         InfoRow("Valid from", details.str("valid_from"))
                         InfoRow("Valid to", details.str("valid_to"))
-                        val days = details.opt("daysRemaining")
-                        if (days != null) InfoRow("Days remaining", days.toString())
+                        val days = details.str("daysRemaining")
+                        if (days.isNotBlank()) InfoRow("Days remaining", days)
                         if (cert.has("valid") && !cert.bool("valid", true)) InfoRow("Status", "Invalid certificate")
                     }
                 }
@@ -544,8 +570,8 @@ fun MonitorDetailScreen(
             item {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     FormSection("Domain expiry") {
-                        InfoRow("Days remaining", domain.opt("daysRemaining")?.toString() ?: "—")
-                        InfoRow("Expires on", domain.opt("expiresOn")?.toString() ?: "—")
+                        InfoRow("Days remaining", domain.str("daysRemaining", "—"))
+                        InfoRow("Expires on", domain.str("expiresOn", "—"))
                     }
                 }
             }

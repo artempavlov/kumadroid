@@ -32,7 +32,8 @@ fun JSONObject.long(key: String, def: Long = 0L): Long {
 
 fun JSONObject.dbl(key: String, def: Double? = null): Double? {
     if (!has(key) || isNull(key)) return def
-    return optDouble(key, def ?: 0.0)
+    val value = optDouble(key, Double.NaN)
+    return if (value.isNaN() || value.isInfinite()) def else value
 }
 
 fun JSONObject.bool(key: String, def: Boolean = false): Boolean {
@@ -60,7 +61,9 @@ data class Monitor(
     val name: String get() = json.str("name", "Monitor #$id")
     val type: String get() = json.str("type", "http")
     val active: Boolean get() = json.bool("active", true)
-    val parent: Long? get() = if (json.has("parent") && !json.isNull("parent")) json.optLong("parent") else null
+    val parent: Long? get() = if (json.has("parent") && !json.isNull("parent")) {
+        json.optLong("parent", 0L).takeIf { it > 0L }
+    } else null
     val url: String get() = json.str("url")
     val hostname: String get() = json.str("hostname")
     val description: String get() = json.str("description")
@@ -76,11 +79,29 @@ data class Monitor(
     } ?: emptyList()
 
     fun displayTarget(): String = when (type) {
-        "http", "keyword", "json-query", "real-browser", "websocket-upgrade", "grpc-keyword" -> url
-        "port" -> "$hostname:${json.num("port")}"
-        "docker" -> "${json.str("docker_container")} @ ${json.str("docker_host")}"
-        "push", "manual", "group" -> ""
-        else -> hostname.ifBlank { url }
+        "http", "keyword", "json-query", "real-browser", "websocket-upgrade" -> url
+        "grpc-keyword" -> json.str("grpcUrl")
+        "globalping" -> if (json.str("subtype", "http") == "http") url else hostname
+        "port" -> when {
+            hostname.isBlank() -> ""
+            json.num("port") > 0 -> "$hostname:${json.num("port")}"
+            else -> hostname
+        }
+        "docker" -> {
+            val container = json.str("docker_container")
+            val host = json.str("docker_host")
+            when {
+                container.isBlank() -> ""
+                host.isBlank() -> container
+                else -> "$container @ #$host"
+            }
+        }
+        "system-service", "pm2" -> json.str("system_service_name")
+        "kafka-producer" -> json.arr("kafkaProducerBrokers")?.stringList()?.joinToString(", ").orEmpty()
+        "rabbitmq" -> json.arr("rabbitmqNodes")?.stringList()?.joinToString(", ").orEmpty()
+        "push", "manual", "group",
+        "postgres", "mysql", "mongodb", "sqlserver", "oracledb", "redis" -> ""
+        else -> hostname.ifBlank { url.takeUnless { it == "https://" || it == "http://" } ?: "" }
     }
 }
 
@@ -112,7 +133,10 @@ data class Beat(val json: JSONObject) {
     val timeMillis: Long
         get() {
             if (time.isBlank()) return 0L
-            val normalized = time.trim().replace(' ', 'T')
+            // Normalize SQLite space separator and PostgreSQL short offsets (+00 -> +00:00).
+            val normalized = time.trim()
+                .replace(' ', 'T')
+                .replace(Regex("([+-]\\d{2})$"), "$1:00")
             // Kuma stores UTC timestamps without an offset, but some databases and
             // proxies return ISO strings with a positive or negative offset.
             return runCatching { Instant.parse(normalized).toEpochMilli() }
