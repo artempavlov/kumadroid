@@ -229,7 +229,14 @@ fun MaintenanceEditScreen(
             timeStart = timeLabel(times?.optJSONObject(0))
             timeEnd = timeLabel(times?.optJSONObject(1))
             val wd = obj.optJSONArray("weekdays") ?: JSONArray()
-            weekdays = (0 until wd.length()).mapNotNull { wd.optInt(it).takeIf { v -> v > 0 } }.toSet()
+            weekdays = (0 until wd.length()).mapNotNull { i ->
+                when (val v = wd.opt(i)) {
+                    null, JSONObject.NULL -> null
+                    is Number -> v.toInt().takeIf { it in 0..6 }
+                    is String -> v.trim().toIntOrNull()?.takeIf { it in 0..6 }
+                    else -> null
+                }
+            }.toSet()
             val dm = obj.optJSONArray("daysOfMonth") ?: JSONArray()
             daysOfMonth = (0 until dm.length()).mapNotNull { i ->
                 when (val v = dm.opt(i)) {
@@ -434,7 +441,7 @@ fun MaintenanceEditScreen(
                         if (strategy == "recurring-weekday") {
                             Text("Days of week", style = MaterialTheme.typography.labelMedium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(1 to "Mon", 2 to "Tue", 3 to "Wed", 4 to "Thu", 5 to "Fri", 6 to "Sat", 7 to "Sun").forEach { (value, label) ->
+                                listOf(1 to "Mon", 2 to "Tue", 3 to "Wed", 4 to "Thu", 5 to "Fri", 6 to "Sat", 0 to "Sun").forEach { (value, label) ->
                                     ChipButton(label, value in weekdays) {
                                         weekdays = if (value in weekdays) weekdays - value else weekdays + value
                                     }

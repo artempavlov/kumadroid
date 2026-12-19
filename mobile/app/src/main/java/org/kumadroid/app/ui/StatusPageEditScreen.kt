@@ -293,6 +293,10 @@ fun StatusPageEditScreen(
             error = "Monitor groups could not be loaded. Retry before saving."
             return
         }
+        if (groups.any { it.name.isBlank() }) {
+            error = "Group names cannot be blank."
+            return
+        }
         val refreshInterval = if (autoRefresh.isBlank()) 300 else autoRefresh.trim().toIntOrNull()
         if (refreshInterval == null || refreshInterval < 5) {
             error = "Auto refresh interval must be a whole number of at least 5 seconds."

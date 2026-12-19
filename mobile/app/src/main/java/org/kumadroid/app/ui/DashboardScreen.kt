@@ -100,6 +100,7 @@ fun DashboardScreen(
     val filter = DashFilter.entries.firstOrNull { it.name == filterName } ?: DashFilter.All
     var error by remember { mutableStateOf("") }
     var refreshing by remember { mutableStateOf(false) }
+    var actionBusy by remember { mutableStateOf(false) }
 
     val groupIds = monitors.filter { it.type == "group" }.mapTo(mutableSetOf()) { it.id }
     // Treat monitors whose parent is missing or not a known group as top-level roots
@@ -320,12 +321,17 @@ fun DashboardScreen(
                         onOpen = { onOpenMonitor(monitor.id) },
                         onEdit = { onEditMonitor(monitor.id) },
                         onTogglePause = {
-                            error = ""
-                            scope.launch {
-                                try {
-                                    if (monitor.active) repository.pauseMonitor(monitor.id) else repository.resumeMonitor(monitor.id)
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Action failed"
+                            if (!actionBusy) {
+                                actionBusy = true
+                                error = ""
+                                scope.launch {
+                                    try {
+                                        if (monitor.active) repository.pauseMonitor(monitor.id) else repository.resumeMonitor(monitor.id)
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "Action failed"
+                                    } finally {
+                                        actionBusy = false
+                                    }
                                 }
                             }
                         },

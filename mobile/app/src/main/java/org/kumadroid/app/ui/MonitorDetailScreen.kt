@@ -81,6 +81,25 @@ import org.kumadroid.app.data.str
 
 private data class ChartPeriod(val label: String, val hours: Int)
 
+/** Counts every monitor nested under [rootId], including nested groups and their children. */
+internal fun countDescendantMonitors(monitors: List<Monitor>, rootId: Long): Int {
+    val childrenByParent = monitors.groupBy { it.parent }
+    val seen = mutableSetOf(rootId)
+    val queue = ArrayDeque<Long>()
+    queue.add(rootId)
+    var count = 0
+    while (queue.isNotEmpty()) {
+        val current = queue.removeFirst()
+        childrenByParent[current].orEmpty().forEach { child ->
+            if (seen.add(child.id)) {
+                count++
+                queue.add(child.id)
+            }
+        }
+    }
+    return count
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MonitorDetailScreen(
@@ -117,6 +136,7 @@ fun MonitorDetailScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
+    var actionBusy by remember { mutableStateOf(false) }
     var screenshot by remember { mutableStateOf<ImageBitmap?>(null) }
     var screenshotError by remember { mutableStateOf("") }
     var screenshotLoading by remember { mutableStateOf(false) }
@@ -256,15 +276,20 @@ fun MonitorDetailScreen(
                                     )
                                 },
                                 leadingIcon = { Icon(if (monitor.active) Icons.Default.Pause else Icons.Default.PlayArrow, null) },
-                                enabled = !monitor.parentInactive,
+                                enabled = !monitor.parentInactive && !actionBusy,
                                 onClick = {
                                     menuOpen = false
-                                    error = ""
-                                    scope.launch {
-                                        try {
-                                            if (monitor.active) repository.pauseMonitor(monitor.id) else repository.resumeMonitor(monitor.id)
-                                        } catch (e: Exception) {
-                                            error = e.message ?: "Action failed"
+                                    if (!actionBusy) {
+                                        actionBusy = true
+                                        error = ""
+                                        scope.launch {
+                                            try {
+                                                if (monitor.active) repository.pauseMonitor(monitor.id) else repository.resumeMonitor(monitor.id)
+                                            } catch (e: Exception) {
+                                                error = e.message ?: "Action failed"
+                                            } finally {
+                                                actionBusy = false
+                                            }
                                         }
                                     }
                                 },
@@ -709,7 +734,7 @@ fun MonitorDetailScreen(
     }
 
     if (confirmDelete) {
-        val childCount = if (monitor.type == "group") monitors.count { it.parent == monitor.id } else 0
+        val childCount = if (monitor.type == "group") countDescendantMonitors(monitors, monitor.id) else 0
         ConfirmDialog(
             title = "Delete ${monitor.name}?",
             message = if (monitor.type == "group") {

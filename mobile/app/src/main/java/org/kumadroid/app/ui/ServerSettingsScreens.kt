@@ -174,16 +174,18 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 OutlinedButton(
                     enabled = !testingChrome,
                     onClick = {
-                        scope.launch {
+                        if (!testingChrome) {
                             testingChrome = true
                             error = ""
                             chromeResult = null
-                            try {
-                                chromeResult = true to repository.testChrome(s.str("chromeExecutable"))
-                            } catch (e: Exception) {
-                                chromeResult = false to (e.message ?: "Could not start Chrome")
-                            } finally {
-                                testingChrome = false
+                            scope.launch {
+                                try {
+                                    chromeResult = true to repository.testChrome(s.str("chromeExecutable"))
+                                } catch (e: Exception) {
+                                    chromeResult = false to (e.message ?: "Could not start Chrome")
+                                } finally {
+                                    testingChrome = false
+                                }
                             }
                         }
                     },
@@ -235,44 +237,46 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
             Button(
                 enabled = !saving && retentionValid && listsValid && (!needsPassword || currentPassword.isNotBlank()),
                 onClick = {
-                    scope.launch {
+                    if (!saving) {
                         saving = true
                         error = ""
-                        try {
-                            val latest = repository.getSettings()
-                            val next = JSONObject(latest.toString())
-                            val baseline = loadedSettings ?: JSONObject()
-                            // Only send fields changed on this screen, merged over
-                            // the latest server snapshot, so concurrent edits from
-                            // another session are not overwritten.
-                            listOf(
-                                "serverTimezone", "entryPage", "primaryBaseURL", "searchEngineIndex",
-                                "checkUpdate", "trustProxy", "nscd", "steamAPIKey", "globalpingApiToken",
-                                "chromeExecutable", "disableAuth",
-                            ).forEach { key ->
-                                if (s.opt(key)?.toString() != baseline.opt(key)?.toString()) {
-                                    next.put(key, s.opt(key))
+                        scope.launch {
+                            try {
+                                val latest = repository.getSettings()
+                                val next = JSONObject(latest.toString())
+                                val baseline = loadedSettings ?: JSONObject()
+                                // Only send fields changed on this screen, merged over
+                                // the latest server snapshot, so concurrent edits from
+                                // another session are not overwritten.
+                                listOf(
+                                    "serverTimezone", "entryPage", "primaryBaseURL", "searchEngineIndex",
+                                    "checkUpdate", "trustProxy", "nscd", "steamAPIKey", "globalpingApiToken",
+                                    "chromeExecutable", "disableAuth",
+                                ).forEach { key ->
+                                    if (s.opt(key)?.toString() != baseline.opt(key)?.toString()) {
+                                        next.put(key, s.opt(key))
+                                    }
                                 }
+                                if (retentionValue != baseline.optInt("keepDataPeriodDays", 180)) {
+                                    next.put("keepDataPeriodDays", retentionValue ?: 180)
+                                }
+                                if (tlsList != null && tlsList.toString() != baseline.optJSONArray("tlsExpiryNotifyDays")?.toString()) {
+                                    next.put("tlsExpiryNotifyDays", tlsList)
+                                }
+                                if (domainList != null && domainList.toString() != baseline.optJSONArray("domainExpiryNotifyDays")?.toString()) {
+                                    next.put("domainExpiryNotifyDays", domainList)
+                                }
+                                repository.setSettings(next, currentPassword.takeIf { needsPassword })
+                                settings = next
+                                loadedSettings = JSONObject(next.toString())
+                                authWasDisabled = next.bool("disableAuth")
+                                currentPassword = ""
+                                repository.notify("Settings saved.")
+                            } catch (e: Exception) {
+                                error = e.message ?: "Could not save settings"
+                            } finally {
+                                saving = false
                             }
-                            if (retentionValue != baseline.optInt("keepDataPeriodDays", 180)) {
-                                next.put("keepDataPeriodDays", retentionValue ?: 180)
-                            }
-                            if (tlsList != null && tlsList.toString() != baseline.optJSONArray("tlsExpiryNotifyDays")?.toString()) {
-                                next.put("tlsExpiryNotifyDays", tlsList)
-                            }
-                            if (domainList != null && domainList.toString() != baseline.optJSONArray("domainExpiryNotifyDays")?.toString()) {
-                                next.put("domainExpiryNotifyDays", domainList)
-                            }
-                            repository.setSettings(next, currentPassword.takeIf { needsPassword })
-                            settings = next
-                            loadedSettings = JSONObject(next.toString())
-                            authWasDisabled = next.bool("disableAuth")
-                            currentPassword = ""
-                            repository.notify("Settings saved.")
-                        } catch (e: Exception) {
-                            error = e.message ?: "Could not save settings"
-                        } finally {
-                            saving = false
                         }
                     }
                 },
@@ -361,19 +365,21 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 Button(
                     enabled = currentPassword.isNotBlank() && isStrongPassword(newPassword) && newPassword == confirmPassword && !changing,
                     onClick = {
-                        scope.launch {
+                        if (!changing) {
                             changing = true
                             error = ""
-                            try {
-                                repository.changePassword(currentPassword, newPassword)
-                                currentPassword = ""
-                                newPassword = ""
-                                confirmPassword = ""
-                                repository.notify("Password changed.")
-                            } catch (e: Exception) {
-                                error = e.message ?: "Could not change password"
-                            } finally {
-                                changing = false
+                            scope.launch {
+                                try {
+                                    repository.changePassword(currentPassword, newPassword)
+                                    currentPassword = ""
+                                    newPassword = ""
+                                    confirmPassword = ""
+                                    repository.notify("Password changed.")
+                                } catch (e: Exception) {
+                                    error = e.message ?: "Could not change password"
+                                } finally {
+                                    changing = false
+                                }
                             }
                         }
                     },
@@ -414,18 +420,20 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     Button(
                         enabled = faPassword.isNotBlank() && !preparing,
                         onClick = {
-                            scope.launch {
+                            if (!preparing) {
                                 preparing = true
                                 error = ""
-                                try {
-                                    setupUri = repository.prepare2FA(faPassword)
-                                    token = ""
-                                    tokenValid = false
-                                    setupDialogError = ""
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Could not start 2FA setup"
-                                } finally {
-                                    preparing = false
+                                scope.launch {
+                                    try {
+                                        setupUri = repository.prepare2FA(faPassword)
+                                        token = ""
+                                        tokenValid = false
+                                        setupDialogError = ""
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "Could not start 2FA setup"
+                                    } finally {
+                                        preparing = false
+                                    }
                                 }
                             }
                         },
@@ -469,17 +477,19 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
             destructive = true,
             onDismiss = { if (!disconnectBusy) confirmDisconnect = false },
             onConfirm = {
-                scope.launch {
+                if (!disconnectBusy) {
                     disconnectBusy = true
                     error = ""
-                    try {
-                        repository.disconnectOtherClients()
-                        repository.notify("Other sessions disconnected.")
-                        confirmDisconnect = false
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not disconnect sessions"
-                    } finally {
-                        disconnectBusy = false
+                    scope.launch {
+                        try {
+                            repository.disconnectOtherClients()
+                            repository.notify("Other sessions disconnected.")
+                            confirmDisconnect = false
+                        } catch (e: Exception) {
+                            error = e.message ?: "Could not disconnect sessions"
+                        } finally {
+                            disconnectBusy = false
+                        }
                     }
                 }
             },
@@ -509,16 +519,18 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     OutlinedButton(
                         enabled = token.length >= 6 && !verifying,
                         onClick = {
-                            scope.launch {
+                            if (!verifying) {
                                 verifying = true
                                 setupDialogError = ""
-                                try {
-                                    tokenValid = repository.verifyToken(token, faPassword)
-                                    if (!tokenValid) setupDialogError = "The code is not valid. Check the device clock and try again."
-                                } catch (e: Exception) {
-                                    setupDialogError = e.message ?: "Could not verify code"
-                                } finally {
-                                    verifying = false
+                                scope.launch {
+                                    try {
+                                        tokenValid = repository.verifyToken(token, faPassword)
+                                        if (!tokenValid) setupDialogError = "The code is not valid. Check the device clock and try again."
+                                    } catch (e: Exception) {
+                                        setupDialogError = e.message ?: "Could not verify code"
+                                    } finally {
+                                        verifying = false
+                                    }
                                 }
                             }
                         },
@@ -536,18 +548,20 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 Button(
                     enabled = tokenValid && !enabling,
                     onClick = {
-                        scope.launch {
+                        if (!enabling) {
                             enabling = true
                             setupDialogError = ""
-                            try {
-                                repository.save2FA(faPassword)
-                                twoFa = true
-                                closeSetupDialog()
-                                repository.notify("Two-factor authentication enabled.")
-                            } catch (e: Exception) {
-                                setupDialogError = e.message ?: "Could not enable 2FA"
-                            } finally {
-                                enabling = false
+                            scope.launch {
+                                try {
+                                    repository.save2FA(faPassword)
+                                    twoFa = true
+                                    closeSetupDialog()
+                                    repository.notify("Two-factor authentication enabled.")
+                                } catch (e: Exception) {
+                                    setupDialogError = e.message ?: "Could not enable 2FA"
+                                } finally {
+                                    enabling = false
+                                }
                             }
                         }
                     },
@@ -576,20 +590,22 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 Button(
                     enabled = disablePassword.isNotBlank() && !disableBusy,
                     onClick = {
-                        scope.launch {
+                        if (!disableBusy) {
                             disableBusy = true
                             disableError = ""
-                            try {
-                                repository.disable2FA(disablePassword)
-                                twoFa = false
-                                disablePassword = ""
-                                faPassword = ""
-                                disabling = false
-                                repository.notify("Two-factor authentication disabled.")
-                            } catch (e: Exception) {
-                                disableError = e.message ?: "Could not disable 2FA"
-                            } finally {
-                                disableBusy = false
+                            scope.launch {
+                                try {
+                                    repository.disable2FA(disablePassword)
+                                    twoFa = false
+                                    disablePassword = ""
+                                    faPassword = ""
+                                    disabling = false
+                                    repository.notify("Two-factor authentication disabled.")
+                                } catch (e: Exception) {
+                                    disableError = e.message ?: "Could not disable 2FA"
+                                } finally {
+                                    disableBusy = false
+                                }
                             }
                         }
                     },
@@ -658,20 +674,22 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 Button(
                     enabled = settings != null && retentionValid && !busy,
                     onClick = {
-                        scope.launch {
+                        if (!busy) {
                             busy = true
                             error = ""
-                            try {
-                                val latest = repository.getSettings()
-                                val next = JSONObject(latest.toString())
-                                next.put("keepDataPeriodDays", retentionValue ?: 0)
-                                repository.setSettings(next)
-                                settings = next
-                                repository.notify("Retention updated.")
-                            } catch (e: Exception) {
-                                error = e.message ?: "Could not save retention"
-                            } finally {
-                                busy = false
+                            scope.launch {
+                                try {
+                                    val latest = repository.getSettings()
+                                    val next = JSONObject(latest.toString())
+                                    next.put("keepDataPeriodDays", retentionValue ?: 0)
+                                    repository.setSettings(next)
+                                    settings = next
+                                    repository.notify("Retention updated.")
+                                } catch (e: Exception) {
+                                    error = e.message ?: "Could not save retention"
+                                } finally {
+                                    busy = false
+                                }
                             }
                         }
                     },
@@ -686,17 +704,19 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
-                        scope.launch {
+                        if (!busy) {
                             busy = true
                             error = ""
-                            try {
-                                repository.shrinkDatabase()
-                                loadSize()
-                                repository.notify("Database compacted.")
-                            } catch (e: Exception) {
-                                error = e.message ?: "Could not compact database"
-                            } finally {
-                                busy = false
+                            scope.launch {
+                                try {
+                                    repository.shrinkDatabase()
+                                    loadSize()
+                                    repository.notify("Database compacted.")
+                                } catch (e: Exception) {
+                                    error = e.message ?: "Could not compact database"
+                                } finally {
+                                    busy = false
+                                }
                             }
                         }
                     },
@@ -728,18 +748,20 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
             destructive = true,
             onDismiss = { confirmClear = false },
         ) {
-            scope.launch {
+            if (!busy) {
                 busy = true
                 error = ""
-                try {
-                    repository.clearStatistics()
-                    loadSize()
-                    repository.notify("Statistics cleared.")
-                } catch (e: Exception) {
-                    error = e.message ?: "Could not clear statistics"
-                } finally {
-                    busy = false
-                    confirmClear = false
+                scope.launch {
+                    try {
+                        repository.clearStatistics()
+                        loadSize()
+                        repository.notify("Statistics cleared.")
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not clear statistics"
+                    } finally {
+                        busy = false
+                        confirmClear = false
+                    }
                 }
             }
         }

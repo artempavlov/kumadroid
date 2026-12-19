@@ -74,6 +74,14 @@ class KumaSocket(private val scope: CoroutineScope) {
     private val nextId = AtomicInteger(1)
     private val sendMutex = Mutex()
 
+    /**
+     * Guards the current connection (webSocket/client/socketConnected) and the
+     * pending request table. Callback state transitions and closeInternal()
+     * synchronize on this lock so a stale socket can never tear down or mark
+     * connected a newer connection.
+     */
+    private val stateLock = Any()
+
     @Volatile
     private var socketConnected = false
 
@@ -83,21 +91,28 @@ class KumaSocket(private val scope: CoroutineScope) {
     private var closedByUser = false
 
     fun connect(baseUrl: String, allowInsecureTls: Boolean) {
-        closeInternal(notify = false)
-        closedByUser = false
-        val wsUrl = buildWebSocketUrl(baseUrl) ?: run {
+        val wsUrl = buildWebSocketUrl(baseUrl)
+        if (wsUrl == null) {
+            closeInternal(notify = false)
+            closedByUser = false
             // Report a terminal failure so the repository does not stay stuck in Connecting.
             _events.trySend(SocketEvent.Error("Invalid server URL"))
             _events.trySend(SocketEvent.Disconnected("Invalid server URL"))
             return
         }
         val okHttp = buildClient(allowInsecureTls)
-        client = okHttp
         val request = Request.Builder()
             .url(wsUrl)
             .header("User-Agent", "KumaDroid/1.0")
             .build()
-        webSocket = okHttp.newWebSocket(request, Listener(wsUrl))
+        val old = synchronized(stateLock) {
+            val previous = detachLocked("Disconnected from the server")
+            closedByUser = false
+            client = okHttp
+            webSocket = okHttp.newWebSocket(request, Listener(wsUrl))
+            previous
+        }
+        disposeConnection(old)
     }
 
     fun disconnect() {
@@ -108,38 +123,62 @@ class KumaSocket(private val scope: CoroutineScope) {
         closeInternal(notify = false)
     }
 
-    private fun closeInternal(notify: Boolean) {
-        val ws = webSocket
-        val oldClient = client
-        val wasConnected = socketConnected
+    private class DetachedConnection(
+        val ws: WebSocket?,
+        val client: OkHttpClient?,
+        val wasConnected: Boolean,
+    )
+
+    /** Must be called while holding stateLock. */
+    private fun detachLocked(reason: String): DetachedConnection {
+        val old = DetachedConnection(webSocket, client, socketConnected)
         webSocket = null
         client = null
         socketConnected = false
-        pending.values.forEach { it.completeExceptionally(KumaException("Disconnected from the server")) }
+        val entries = pending.values.toList()
         pending.clear()
+        entries.forEach { it.completeExceptionally(KumaException(reason)) }
+        return old
+    }
+
+    private fun disposeConnection(connection: DetachedConnection) {
         try {
-            if (wasConnected) {
-                ws?.close(1000, "client closing")
+            if (connection.wasConnected) {
+                connection.ws?.close(1000, "client closing")
             } else {
-                ws?.cancel()
+                connection.ws?.cancel()
             }
         } catch (_: Exception) {
         }
+        releaseClient(connection.client)
+    }
+
+    private fun releaseClient(oldClient: OkHttpClient?) {
         oldClient?.connectionPool?.evictAll()
         oldClient?.dispatcher?.executorService?.shutdown()
+    }
+
+    private fun closeInternal(notify: Boolean) {
+        val old = synchronized(stateLock) {
+            detachLocked("Disconnected from the server")
+        }
+        disposeConnection(old)
         if (notify) {
             _events.trySend(SocketEvent.Disconnected("Disconnected", 1000))
         }
     }
 
     suspend fun request(event: String, vararg args: Any?, timeoutMs: Long = 20_000): JSONArray {
-        val ws = webSocket
-        if (ws == null || !socketConnected) {
-            throw KumaException("Not connected to the server")
-        }
         val id = nextId.getAndIncrement()
         val deferred = CompletableDeferred<JSONArray>()
-        pending[id] = deferred
+        val ws = synchronized(stateLock) {
+            val current = webSocket
+            if (current == null || !socketConnected) {
+                throw KumaException("Not connected to the server")
+            }
+            pending[id] = deferred
+            current
+        }
         val payload = JSONArray().put(event)
         args.forEach { payload.put(it ?: JSONObject.NULL) }
         val frame = "42$id$payload"
@@ -147,8 +186,10 @@ class KumaSocket(private val scope: CoroutineScope) {
             // closeInternal() may have run between the initial check and the
             // registration above. Re-check under the send lock so a request can
             // never be registered after its pending entry was already cleared.
-            val current = webSocket
-            if (current !== ws || !socketConnected) {
+            val current = synchronized(stateLock) {
+                if (webSocket !== ws || !socketConnected) null else ws
+            }
+            if (current == null) {
                 pending.remove(id)
                 throw KumaException("Not connected to the server")
             }
@@ -171,13 +212,19 @@ class KumaSocket(private val scope: CoroutineScope) {
 
     /** Fire-and-forget Socket.IO event for handlers that do not acknowledge. */
     suspend fun emit(event: String, vararg args: Any?) {
-        val ws = webSocket
-        if (ws == null || !socketConnected) throw KumaException("Not connected to the server")
+        val ws = synchronized(stateLock) {
+            val current = webSocket
+            if (current == null || !socketConnected) throw KumaException("Not connected to the server")
+            current
+        }
         val payload = JSONArray().put(event)
         args.forEach { payload.put(it ?: JSONObject.NULL) }
         sendMutex.withLock {
-            if (webSocket !== ws || !socketConnected) throw KumaException("Not connected to the server")
-            if (!ws.send("42$payload")) throw KumaException("Connection lost")
+            val current = synchronized(stateLock) {
+                if (webSocket !== ws || !socketConnected) null else ws
+            }
+            if (current == null) throw KumaException("Not connected to the server")
+            if (!current.send("42$payload")) throw KumaException("Connection lost")
         }
     }
 
@@ -208,21 +255,16 @@ class KumaSocket(private val scope: CoroutineScope) {
         return "$scheme://$host$portPart$path?EIO=4&transport=websocket"
     }
 
-    private fun shutdownClient() {
-        val oldClient = client
-        client = null
-        oldClient?.connectionPool?.evictAll()
-        oldClient?.dispatcher?.executorService?.shutdown()
-    }
-
     private inner class Listener(private val url: String) : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            if (this@KumaSocket.webSocket !== webSocket) return
-            _events.trySend(SocketEvent.Connected(url))
+            synchronized(stateLock) {
+                if (this@KumaSocket.webSocket !== webSocket) return
+                _events.trySend(SocketEvent.Connected(url))
+            }
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            if (this@KumaSocket.webSocket !== webSocket) return
+            if (synchronized(stateLock) { this@KumaSocket.webSocket !== webSocket }) return
             // Engine.IO may batch packets using the record separator.
             for (packet in text.split('\u001e')) {
                 if (packet.isNotEmpty()) handleEnginePacket(webSocket, packet)
@@ -233,54 +275,72 @@ class KumaSocket(private val scope: CoroutineScope) {
             when (packet[0]) {
                 '0' -> {
                     // Engine.IO handshake completed. Start a Socket.IO namespace.
-                    ws.send("40")
+                    synchronized(stateLock) {
+                        if (this@KumaSocket.webSocket === ws) ws.send("40")
+                    }
                 }
                 '2' -> {
                     // ping -> pong
-                    ws.send("3" + packet.substring(1))
-                }
-                '1' -> {
-                    // Engine.IO close. Forget this socket so a later WebSocket
-                    // close callback does not report a duplicate disconnect.
-                    socketConnected = false
-                    if (this@KumaSocket.webSocket === ws) {
-                        this@KumaSocket.webSocket = null
-                        shutdownClient()
-                    }
-                    runCatching { ws.close(1000, "server closed") }
-                    pending.values.forEach { it.completeExceptionally(KumaException("Connection closed")) }
-                    pending.clear()
-                    if (!closedByUser) {
-                        _events.trySend(SocketEvent.Disconnected("Server closed the connection"))
+                    synchronized(stateLock) {
+                        if (this@KumaSocket.webSocket === ws) ws.send("3" + packet.substring(1))
                     }
                 }
+                '1' -> serverClosed(
+                    ws,
+                    reason = "Server closed the connection",
+                    code = 0,
+                    closeReason = "server closed",
+                    failReason = "Connection closed",
+                    sessionClose = false,
+                )
                 '4' -> handleSocketPacket(ws, packet.substring(1))
                 else -> Unit
             }
+        }
+
+        private fun serverClosed(
+            ws: WebSocket,
+            reason: String,
+            code: Int,
+            closeReason: String,
+            failReason: String,
+            sessionClose: Boolean,
+        ) {
+            val detached = synchronized(stateLock) {
+                if (this@KumaSocket.webSocket !== ws) return
+                val old = detachLocked(failReason)
+                if (!closedByUser) {
+                    val event = if (sessionClose) {
+                        SocketEvent.Disconnected(reason, code)
+                    } else {
+                        SocketEvent.Disconnected(reason)
+                    }
+                    _events.trySend(event)
+                }
+                old
+            }
+            runCatching { ws.close(1000, closeReason) }
+            releaseClient(detached.client)
         }
 
         private fun handleSocketPacket(ws: WebSocket, packet: String) {
             if (packet.isEmpty()) return
             when (packet[0]) {
                 '0' -> {
-                    socketConnected = true
-                    _events.trySend(SocketEvent.Event("__connected", JSONArray()))
-                }
-                '1' -> {
-                    socketConnected = false
-                    // Forget this socket so the later WebSocket close callback
-                    // does not report a duplicate disconnect.
-                    if (this@KumaSocket.webSocket === ws) {
-                        this@KumaSocket.webSocket = null
-                        shutdownClient()
-                    }
-                    runCatching { ws.close(1000, "session closed") }
-                    pending.values.forEach { it.completeExceptionally(KumaException("Session closed")) }
-                    pending.clear()
-                    if (!closedByUser) {
-                        _events.trySend(SocketEvent.Disconnected("Server closed the session", 1000))
+                    synchronized(stateLock) {
+                        if (this@KumaSocket.webSocket !== ws) return
+                        socketConnected = true
+                        _events.trySend(SocketEvent.Event("__connected", JSONArray()))
                     }
                 }
+                '1' -> serverClosed(
+                    ws,
+                    reason = "Server closed the session",
+                    code = 1000,
+                    closeReason = "session closed",
+                    failReason = "Session closed",
+                    sessionClose = true,
+                )
                 '2' -> {
                     val body = packet.substring(1)
                     val arrayStart = body.indexOf('[')
@@ -293,7 +353,10 @@ class KumaSocket(private val scope: CoroutineScope) {
                     val name = parsed.optString(0)
                     val args = JSONArray()
                     for (i in 1 until parsed.length()) args.put(parsed.opt(i))
-                    _events.trySend(SocketEvent.Event(name, args))
+                    synchronized(stateLock) {
+                        if (this@KumaSocket.webSocket !== ws) return
+                        _events.trySend(SocketEvent.Event(name, args))
+                    }
                 }
                 '3' -> {
                     val body = packet.substring(1)
@@ -308,36 +371,42 @@ class KumaSocket(private val scope: CoroutineScope) {
                             JSONArray()
                         }
                     } else JSONArray()
-                    pending.remove(id)?.complete(ack)
+                    synchronized(stateLock) {
+                        if (this@KumaSocket.webSocket !== ws) return
+                        pending.remove(id)?.complete(ack)
+                    }
                 }
                 '4' -> {
-                    _events.trySend(SocketEvent.Error("Socket.IO error: ${packet.substring(1)}"))
+                    synchronized(stateLock) {
+                        if (this@KumaSocket.webSocket !== ws) return
+                        _events.trySend(SocketEvent.Error("Socket.IO error: ${packet.substring(1)}"))
+                    }
                 }
             }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (this@KumaSocket.webSocket !== webSocket) return
-            this@KumaSocket.webSocket = null
-            socketConnected = false
-            shutdownClient()
-            pending.values.forEach { it.completeExceptionally(KumaException(t.message ?: "Connection failed")) }
-            pending.clear()
-            if (!closedByUser) {
-                _events.trySend(SocketEvent.Disconnected(t.message ?: "Connection failed", 0))
+            val detached = synchronized(stateLock) {
+                if (this@KumaSocket.webSocket !== webSocket) return
+                val old = detachLocked(t.message ?: "Connection failed")
+                if (!closedByUser) {
+                    _events.trySend(SocketEvent.Disconnected(t.message ?: "Connection failed", 0))
+                }
+                old
             }
+            releaseClient(detached.client)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (this@KumaSocket.webSocket !== webSocket) return
-            this@KumaSocket.webSocket = null
-            socketConnected = false
-            shutdownClient()
-            pending.values.forEach { it.completeExceptionally(KumaException("Connection closed")) }
-            pending.clear()
-            if (!closedByUser) {
-                _events.trySend(SocketEvent.Disconnected(reason.ifBlank { "Connection closed" }, code))
+            val detached = synchronized(stateLock) {
+                if (this@KumaSocket.webSocket !== webSocket) return
+                val old = detachLocked("Connection closed")
+                if (!closedByUser) {
+                    _events.trySend(SocketEvent.Disconnected(reason.ifBlank { "Connection closed" }, code))
+                }
+                old
             }
+            releaseClient(detached.client)
         }
     }
 }

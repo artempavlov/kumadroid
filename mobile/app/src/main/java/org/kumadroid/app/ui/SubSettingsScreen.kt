@@ -322,16 +322,18 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         text = if (testing) "Testing…" else "Test connection",
                         enabled = testingId == null,
                         onClick = {
-                            testingId = hostId
-                            testResults = testResults - hostId
-                            scope.launch {
-                                try {
-                                    val ok = repository.testDockerHost(host)
-                                    testResults = testResults + (hostId to (true to ok))
-                                } catch (e: Exception) {
-                                    testResults = testResults + (hostId to (false to (e.message ?: "Connection failed")))
-                                } finally {
-                                    testingId = null
+                            if (testingId == null) {
+                                testingId = hostId
+                                testResults = testResults - hostId
+                                scope.launch {
+                                    try {
+                                        val ok = repository.testDockerHost(host)
+                                        testResults = testResults + (hostId to (true to ok))
+                                    } catch (e: Exception) {
+                                        testResults = testResults + (hostId to (false to (e.message ?: "Connection failed")))
+                                    } finally {
+                                        testingId = null
+                                    }
                                 }
                             }
                         },
@@ -625,16 +627,18 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                         text = if (testing) "Testing…" else "Test connection",
                         enabled = testingId == null,
                         onClick = {
-                            testingId = browserId
-                            testResults = testResults - browserId
-                            scope.launch {
-                                try {
-                                    val ok = repository.testRemoteBrowser(browser)
-                                    testResults = testResults + (browserId to (true to ok))
-                                } catch (e: Exception) {
-                                    testResults = testResults + (browserId to (false to (e.message ?: "Connection failed")))
-                                } finally {
-                                    testingId = null
+                            if (testingId == null) {
+                                testingId = browserId
+                                testResults = testResults - browserId
+                                scope.launch {
+                                    try {
+                                        val ok = repository.testRemoteBrowser(browser)
+                                        testResults = testResults + (browserId to (true to ok))
+                                    } catch (e: Exception) {
+                                        testResults = testResults + (browserId to (false to (e.message ?: "Connection failed")))
+                                    } finally {
+                                        testingId = null
+                                    }
                                 }
                             }
                         },

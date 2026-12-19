@@ -180,6 +180,11 @@ fun MonitorEditScreen(
                 base.remove("screenshot")
                 if (type == "push") base.remove("pushToken")
             }
+            // getMonitor() reports the effective active state. When an ancestor
+            // is paused, forceInactive hides this monitor's own switch value;
+            // treat it as enabled so moving it to an active parent resumes it.
+            if (existing?.bool("forceInactive") == true) base.put("active", true)
+            base.remove("forceInactive")
             if (type == "push" && base.str("pushToken").isBlank()) {
                 base.put("pushToken", MonitorCatalog.newPushToken())
             }
@@ -218,16 +223,17 @@ fun MonitorEditScreen(
         if (newType == current.text("type")) return
         val old = current.json
         val fresh = MonitorCatalog.defaultFor(newType)
-        listOf(
-            "name", "description", "parent", "interval", "retryInterval", "resendInterval",
-            "maxretries", "retryOnlyOnStatusCodeFailure", "active", "notificationIDList",
-            "upsideDown", "expiryNotification",
-        ).forEach { key -> if (old.has(key)) fresh.put(key, old.get(key)) }
+        val keys = fresh.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key != "type" && old.has(key)) fresh.put(key, old.get(key))
+        }
         if (newType == "push") fresh.put("pushToken", MonitorCatalog.newPushToken())
         current.replace(fresh)
     }
 
     fun save() {
+        if (saving) return
         saveError = ""
         val json = current.json
         val name = json.str("name").trim()
@@ -253,9 +259,16 @@ fun MonitorEditScreen(
                 saveError = "gRPC URL is required."
                 return
             }
-            if (type == "globalping" && host.isBlank() && blankUrl) {
-                saveError = "Hostname or URL is required."
-                return
+            if (type == "globalping") {
+                val subtype = json.str("subtype", "http")
+                if (subtype == "http" && blankUrl) {
+                    saveError = "A URL is required."
+                    return
+                }
+                if (subtype != "http" && host.isBlank()) {
+                    saveError = "Hostname is required."
+                    return
+                }
             }
         }
         if (type == "docker" && json.str("docker_container").isBlank()) {
@@ -306,21 +319,29 @@ fun MonitorEditScreen(
             raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
             return arr
         }
-        if (json.has("kafkaBrokersText")) {
-            val brokers = parseCsvArray(json.str("kafkaBrokersText"))
-            if (type == "kafka-producer" && brokers.length() == 0) {
-                saveError = "At least one Kafka broker (host:port) is required."
-                return
-            }
-            payload.put("kafkaProducerBrokers", brokers)
+        val kafkaBrokers = if (json.has("kafkaBrokersText")) {
+            parseCsvArray(json.str("kafkaBrokersText"))
+        } else {
+            json.optJSONArray("kafkaProducerBrokers") ?: JSONArray()
         }
-        if (json.has("rabbitmqNodesText")) {
-            val nodes = parseCsvArray(json.str("rabbitmqNodesText"))
-            if (type == "rabbitmq" && nodes.length() == 0) {
-                saveError = "At least one RabbitMQ node URL is required."
-                return
-            }
-            payload.put("rabbitmqNodes", nodes)
+        if (type == "kafka-producer" && kafkaBrokers.length() == 0) {
+            saveError = "At least one Kafka broker (host:port) is required."
+            return
+        }
+        if (json.has("kafkaBrokersText") || type == "kafka-producer") {
+            payload.put("kafkaProducerBrokers", kafkaBrokers)
+        }
+        val rabbitmqNodes = if (json.has("rabbitmqNodesText")) {
+            parseCsvArray(json.str("rabbitmqNodesText"))
+        } else {
+            json.optJSONArray("rabbitmqNodes") ?: JSONArray()
+        }
+        if (type == "rabbitmq" && rabbitmqNodes.length() == 0) {
+            saveError = "At least one RabbitMQ node URL is required."
+            return
+        }
+        if (json.has("rabbitmqNodesText") || type == "rabbitmq") {
+            payload.put("rabbitmqNodes", rabbitmqNodes)
         }
         val intValues = mutableMapOf<String, Int>()
         fun checkInt(key: String, label: String, min: Int, default: Int, max: Int = Int.MAX_VALUE): Boolean {
@@ -437,8 +458,8 @@ fun MonitorEditScreen(
             "snmpV3Username",
         ).forEach { payload.remove(it) }
 
+        saving = true
         scope.launch {
-            saving = true
             var savedId: Long? = null
             try {
                 // Reuse the ID returned by an earlier add if tag syncing failed
@@ -450,29 +471,23 @@ fun MonitorEditScreen(
                     // Uptime Kuma's editMonitor ignores the `active` flag. Apply it
                     // through the dedicated pause/resume events after the edit succeeds.
                     val original = repository.monitors.value.firstOrNull { it.id == targetId }
-                    val wasActive = original?.active
                     val targetParentId = (payload.opt("parent") as? Number)?.toLong()
-                    // When the parent did not change and is still paused, the
-                    // server's `active` value is effective and tells us nothing
-                    // about this monitor's own switch. Leave that switch alone.
-                    val parentUnchangedAndInactive =
-                        original?.parentInactive == true && original.parent == targetParentId
+                    val targetParent = targetParentId?.let { pid ->
+                        repository.monitors.value.firstOrNull { it.id == pid }
+                    }
+                    val targetParentPaused =
+                        targetParent?.let { it.type == "group" && !it.active } == true
                     payload.put("id", targetId)
                     repository.editMonitor(payload)
                     val shouldBeActive = payload.bool("active", true)
-                    if (!parentUnchangedAndInactive &&
-                        (wasActive != shouldBeActive || original?.parentInactive == true)
-                    ) {
-                        if (shouldBeActive) {
-                            val parent = targetParentId?.let { pid ->
-                                repository.monitors.value.firstOrNull { it.id == pid }
-                            }
-                            if (parent != null && parent.type == "group" && !parent.active) {
-                                repository.notify("Monitor saved. Resume its parent group to activate it.")
-                            } else {
-                                repository.resumeMonitor(targetId)
-                            }
-                        } else {
+                    if (!targetParentPaused && original != null) {
+                        // When the original parent was paused, its effective
+                        // `active` was false regardless of this monitor's own
+                        // switch. Moving to an active destination means resume.
+                        val wasOwnActive = if (original.parentInactive) true else original.active
+                        if (shouldBeActive && (!wasOwnActive || original.parentInactive)) {
+                            repository.resumeMonitor(targetId)
+                        } else if (!shouldBeActive && wasOwnActive) {
                             repository.pauseMonitor(targetId)
                         }
                     }
@@ -517,8 +532,7 @@ fun MonitorEditScreen(
     val type = current.text("type", "http")
     val parentIdValue = current.text("parent").trim().toLongOrNull()
     val selectedParent = parentIdValue?.let { id -> monitors.firstOrNull { it.id == id } }
-    val parentPaused = selectedParent?.let { it.type == "group" && !it.active }
-        ?: current.bool("forceInactive")
+    val parentPaused = selectedParent?.let { it.type == "group" && !it.active } == true
     val formRevision = current.revision
     val initialTagIds = remember(oldTags) { oldTags.map { it.id }.toSet() }
     val dirty = initialSnapshot != null && (

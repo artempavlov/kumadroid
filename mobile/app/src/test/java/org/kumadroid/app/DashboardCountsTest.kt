@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.kumadroid.app.data.Beat
 import org.kumadroid.app.data.Monitor
+import org.kumadroid.app.ui.countDescendantMonitors
 import org.kumadroid.app.ui.dashboardCounts
 
 class DashboardCountsTest {
@@ -67,5 +68,20 @@ class DashboardCountsTest {
         assertEquals(0, counts.up)
         assertEquals(1, counts.down)
         assertEquals(0, counts.paused)
+    }
+
+    @Test
+    fun `descendant count includes monitors in nested groups`() {
+        val monitors = listOf(
+            Monitor(1, JSONObject().put("type", "group")),
+            Monitor(2, JSONObject().put("type", "group").put("parent", 1)),
+            Monitor(3, JSONObject().put("type", "http").put("parent", 2)),
+            Monitor(4, JSONObject().put("type", "http").put("parent", 1)),
+            Monitor(5, JSONObject().put("type", "http")),
+        )
+
+        assertEquals(3, countDescendantMonitors(monitors, 1))
+        assertEquals(1, countDescendantMonitors(monitors, 2))
+        assertEquals(0, countDescendantMonitors(monitors, 5))
     }
 }

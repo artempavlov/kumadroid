@@ -428,8 +428,10 @@ class KumaRepository(private val context: Context) {
                     is String -> raw.toDoubleOrNull()
                     else -> null
                 }
-                if (value != null && !value.isNaN()) {
+                if (value != null && value.isFinite()) {
                     uptime.update { it + ("${id}_$type" to value * 100.0) }
+                } else {
+                    uptime.update { it - "${id}_$type" }
                 }
             }
             "certInfo" -> {
@@ -1018,7 +1020,11 @@ class KumaRepository(private val context: Context) {
     suspend fun testRemoteBrowser(browser: JSONObject): String {
         val ack = socket.requestObject("testRemoteBrowser", browser, timeoutMs = 60_000)
         ensureOk(ack)
-        return ack.str("msg", "Remote browser test succeeded")
+        // The server responds { ok: true } with no msg when the browser
+        // connection fails, so a missing message is a failed test.
+        val message = ack.str("msg").trim()
+        if (message.isBlank()) throw KumaException("Remote browser test failed")
+        return message
     }
 
     suspend fun getPushExample(language: String): String {

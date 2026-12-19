@@ -160,10 +160,10 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         val value = color.trim()
                         if (!tagColorPattern.matches(value)) {
                             dialogError = "Use a color in #RRGGBB format."
-                        } else {
+                        } else if (!busy) {
+                            busy = true
+                            dialogError = ""
                             scope.launch {
-                                busy = true
-                                dialogError = ""
                                 try {
                                     if (tag == null) repository.addTag(name.trim(), value)
                                     else repository.editTag(tag.id, name.trim(), value)

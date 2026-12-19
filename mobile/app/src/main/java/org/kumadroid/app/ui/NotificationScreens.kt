@@ -351,16 +351,18 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
                     SmallActionButton(
                         if (testing) "Testing…" else "Test",
                         onClick = {
-                            testingId = id
-                            scope.launch {
-                                error = ""
-                                try {
-                                    val message = repository.testNotification(notification)
-                                    testResults = testResults + (id to (true to message))
-                                } catch (e: Exception) {
-                                    testResults = testResults + (id to (false to (e.message ?: "Test failed")))
-                                } finally {
-                                    testingId = null
+                            if (testingId == null) {
+                                testingId = id
+                                scope.launch {
+                                    error = ""
+                                    try {
+                                        val message = repository.testNotification(notification)
+                                        testResults = testResults + (id to (true to message))
+                                    } catch (e: Exception) {
+                                        testResults = testResults + (id to (false to (e.message ?: "Test failed")))
+                                    } finally {
+                                        testingId = null
+                                    }
                                 }
                             }
                         },
@@ -428,6 +430,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf("") }
     var testOk by remember { mutableStateOf(false) }
+    var showDiscard by remember { mutableStateOf(false) }
     val fields = notificationFields[type].orEmpty()
     val busy = saving || testing
 
@@ -467,6 +470,40 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
         }
         return out
     }
+
+    fun stateKey(): String {
+        val configKey = try {
+            val parsed = if (rawMode) JSONObject(rawText) else currentConfig()
+            listOf("type", "name", "active", "isDefault", "applyExisting").forEach { parsed.remove(it) }
+            parsed.toString()
+        } catch (_: Exception) {
+            if (rawMode) rawText else config.toString()
+        }
+        return listOf(
+            type,
+            name,
+            active.toString(),
+            isDefault.toString(),
+            applyExisting.toString(),
+            configKey,
+        ).joinToString("\u0000")
+    }
+
+    val initialSnapshot = remember(draft) {
+        val initialConfig = JSONObject(initial.toString())
+        listOf("type", "name", "active", "isDefault", "applyExisting").forEach {
+            initialConfig.remove(it)
+        }
+        listOf(
+            initial.str("type", "telegram"),
+            initial.str("name"),
+            initial.bool("active", true).toString(),
+            initial.bool("isDefault").toString(),
+            initial.bool("applyExisting").toString(),
+            initialConfig.toString(),
+        ).joinToString("\u0000")
+    }
+    val dirty = stateKey() != initialSnapshot
 
     fun setField(key: String, value: Any) {
         config = JSONObject(config.toString()).put(key, value)
@@ -544,13 +581,22 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
         }
     }
 
-    BackHandler(enabled = busy) { /* Block leaving while saving/testing. */ }
+    fun attemptBack() {
+        if (busy) return
+        if (dirty) showDiscard = true else onBack()
+    }
+
+    BackHandler(enabled = busy || dirty) {
+        if (!busy) {
+            if (dirty) showDiscard = true else onBack()
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         TopBar(
             if (draft == null) "New notification" else "Edit notification",
             subtitle = notificationTypeLabel(type),
-            onBack = { if (!busy) onBack() },
+            onBack = { attemptBack() },
             actions = {
                 TextButton(
                     enabled = name.isNotBlank() && !busy && !invalidDraft,
@@ -699,6 +745,19 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
                     }
                 }
             }
+        }
+    }
+
+    if (showDiscard) {
+        ConfirmDialog(
+            title = "Discard changes?",
+            message = "Your changes to this notification have not been saved.",
+            confirmLabel = "Discard",
+            destructive = true,
+            onDismiss = { showDiscard = false },
+        ) {
+            showDiscard = false
+            onBack()
         }
     }
 }
