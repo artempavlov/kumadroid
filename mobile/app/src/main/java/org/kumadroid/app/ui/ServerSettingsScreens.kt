@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -69,9 +70,9 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val statusPages by repository.statusPages.collectAsStateWithLifecycle()
     var settings by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf("") }
-    var toast by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var testingChrome by remember { mutableStateOf(false) }
+    var chromeResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var tlsDays by remember { mutableStateOf("7, 14, 21") }
     var domainDays by remember { mutableStateOf("7, 14, 21") }
     var retentionDays by remember { mutableStateOf("180") }
@@ -108,7 +109,6 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { TopBar("General", subtitle = "Server behavior", onBack = onBack) }
         if (error.isNotBlank()) item { InfoBanner(error, Modifier.fillMaxWidth(), KumaColors.Down) }
-        if (toast.isNotBlank()) item { InfoBanner(toast, Modifier.fillMaxWidth(), KumaColors.Up) }
         item {
             FormSection("Server") {
                 Field("Server timezone", s.str("serverTimezone"), { update("serverTimezone", it) }, supporting = "IANA name such as Europe/Moscow")
@@ -135,6 +135,7 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     { retentionDays = it.filter(Char::isDigit) },
                     supporting = "0 keeps data forever.",
                     keyboardType = KeyboardType.Number,
+                    isError = retentionDays.toIntOrNull() == null,
                 )
                 Field("TLS expiry notification days", tlsDays, { tlsDays = it }, supporting = "Comma-separated days before expiry.")
                 Field("Domain expiry notification days", domainDays, { domainDays = it }, supporting = "Comma-separated days before expiry.")
@@ -151,17 +152,20 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         scope.launch {
                             testingChrome = true
                             error = ""
-                            toast = ""
+                            chromeResult = null
                             try {
-                                toast = repository.testChrome(s.str("chromeExecutable"))
+                                chromeResult = true to repository.testChrome(s.str("chromeExecutable"))
                             } catch (e: Exception) {
-                                error = e.message ?: "Could not start Chrome"
+                                chromeResult = false to (e.message ?: "Could not start Chrome")
                             } finally {
                                 testingChrome = false
                             }
                         }
                     },
                 ) { Text(if (testingChrome) "Testing Chrome…" else "Test Chrome executable") }
+                chromeResult?.let { (ok, text) ->
+                    InfoBanner(text, Modifier.fillMaxWidth(), if (ok) KumaColors.Up else KumaColors.Down)
+                }
             }
         }
         item {
@@ -186,13 +190,25 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
             val retentionValue = retentionDays.toIntOrNull()
             val retentionValid = retentionValue != null && retentionValue >= 0
             val needsPassword = s.bool("disableAuth") && !authWasDisabled
+            val blocker = when {
+                !retentionValid -> "Enter 0 or a positive number of days to save."
+                needsPassword && currentPassword.isBlank() -> "Enter your current password to disable authentication."
+                else -> ""
+            }
+            if (blocker.isNotBlank()) {
+                Text(
+                    blocker,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
             Button(
                 enabled = !saving && retentionValid && (!needsPassword || currentPassword.isNotBlank()),
                 onClick = {
                     scope.launch {
                         saving = true
                         error = ""
-                        toast = ""
                         try {
                             val next = JSONObject(s.toString())
                             next.put("keepDataPeriodDays", retentionValue ?: 180)
@@ -202,7 +218,7 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                             settings = next
                             authWasDisabled = next.bool("disableAuth")
                             currentPassword = ""
-                            toast = "Settings saved."
+                            repository.notify("Settings saved.")
                         } catch (e: Exception) {
                             error = e.message ?: "Could not save settings"
                         } finally {
@@ -229,7 +245,6 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var twoFa by remember { mutableStateOf<Boolean?>(null) }
     var error by remember { mutableStateOf("") }
-    var toast by remember { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
@@ -260,26 +275,40 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { TopBar("Security", subtitle = "Password and two-factor authentication", onBack = onBack) }
         if (error.isNotBlank()) item { InfoBanner(error, Modifier.fillMaxWidth(), KumaColors.Down) }
-        if (toast.isNotBlank()) item { InfoBanner(toast, Modifier.fillMaxWidth(), KumaColors.Up) }
 
         item {
             FormSection("Change password") {
                 PasswordField("Current password", currentPassword, { currentPassword = it })
-                PasswordField("New password", newPassword, { newPassword = it })
-                PasswordField("Confirm new password", confirmPassword, { confirmPassword = it })
+                PasswordField(
+                    "New password", newPassword, { newPassword = it },
+                    supporting = if (newPassword.isNotEmpty() && newPassword.length < 6) {
+                        "Use at least 6 characters."
+                    } else {
+                        "At least 6 characters."
+                    },
+                    isError = newPassword.isNotEmpty() && newPassword.length < 6,
+                )
+                PasswordField(
+                    "Confirm new password", confirmPassword, { confirmPassword = it },
+                    supporting = if (confirmPassword.isNotEmpty() && confirmPassword != newPassword) {
+                        "Passwords do not match."
+                    } else {
+                        null
+                    },
+                    isError = confirmPassword.isNotEmpty() && confirmPassword != newPassword,
+                )
                 Button(
                     enabled = currentPassword.isNotBlank() && newPassword.length >= 6 && newPassword == confirmPassword && !changing,
                     onClick = {
                         scope.launch {
                             changing = true
                             error = ""
-                            toast = ""
                             try {
                                 repository.changePassword(currentPassword, newPassword)
                                 currentPassword = ""
                                 newPassword = ""
                                 confirmPassword = ""
-                                toast = "Password changed."
+                                repository.notify("Password changed.")
                             } catch (e: Exception) {
                                 error = e.message ?: "Could not change password"
                             } finally {
@@ -295,11 +324,15 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         item {
             FormSection("Two-factor authentication") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        if (twoFa == true) Icons.Default.CheckCircle else Icons.Default.Security,
-                        contentDescription = null,
-                        tint = if (twoFa == true) KumaColors.Up else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (twoFa == null && error.isBlank()) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            if (twoFa == true) Icons.Default.CheckCircle else Icons.Default.Security,
+                            contentDescription = null,
+                            tint = if (twoFa == true) KumaColors.Up else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Spacer(Modifier.size(8.dp))
                     Text(
                         when (twoFa) {
@@ -323,7 +356,6 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                             scope.launch {
                                 preparing = true
                                 error = ""
-                                toast = ""
                                 try {
                                     setupUri = repository.prepare2FA(faPassword)
                                     token = ""
@@ -379,10 +411,9 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 scope.launch {
                     disconnectBusy = true
                     error = ""
-                    toast = ""
                     try {
                         repository.disconnectOtherClients()
-                        toast = "Other sessions disconnected."
+                        repository.notify("Other sessions disconnected.")
                         confirmDisconnect = false
                     } catch (e: Exception) {
                         error = e.message ?: "Could not disconnect sessions"
@@ -411,9 +442,9 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Field("6-digit code", token, {
-                        token = it.filter(Char::isLetterOrDigit).take(6)
+                        token = it.filter(Char::isDigit).take(6)
                         tokenValid = false
-                    }, keyboardType = KeyboardType.NumberPassword)
+                    }, keyboardType = KeyboardType.NumberPassword, supporting = "Enter the 6-digit code from your authenticator app.")
                     OutlinedButton(
                         enabled = token.length >= 6 && !verifying,
                         onClick = {
@@ -452,7 +483,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 twoFa = true
                                 setupUri = null
                                 faPassword = ""
-                                toast = "Two-factor authentication enabled."
+                                repository.notify("Two-factor authentication enabled.")
                             } catch (e: Exception) {
                                 setupDialogError = e.message ?: "Could not enable 2FA"
                             } finally {
@@ -494,7 +525,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 disablePassword = ""
                                 faPassword = ""
                                 disabling = false
-                                toast = "Two-factor authentication disabled."
+                                repository.notify("Two-factor authentication disabled.")
                             } catch (e: Exception) {
                                 disableError = e.message ?: "Could not disable 2FA"
                             } finally {
@@ -519,7 +550,6 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     var retention by remember { mutableStateOf("180") }
     var databaseSize by remember { mutableStateOf<Long?>(null) }
     var error by remember { mutableStateOf("") }
-    var toast by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     val retentionValue = retention.toIntOrNull()
@@ -549,7 +579,6 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { TopBar("Data", subtitle = "Retention and maintenance", onBack = onBack) }
         if (error.isNotBlank()) item { InfoBanner(error, Modifier.fillMaxWidth(), KumaColors.Down) }
-        if (toast.isNotBlank()) item { InfoBanner(toast, Modifier.fillMaxWidth(), KumaColors.Up) }
         item {
             FormSection("Data retention") {
                 Field(
@@ -561,6 +590,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         "0 keeps all data forever."
                     },
                     keyboardType = KeyboardType.Number,
+                    isError = retention.isNotBlank() && !retentionValid,
                 )
                 Button(
                     enabled = settings != null && retentionValid && !busy,
@@ -568,13 +598,12 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         scope.launch {
                             busy = true
                             error = ""
-                            toast = ""
                             try {
                                 val next = JSONObject((settings ?: JSONObject()).toString())
                                 next.put("keepDataPeriodDays", retentionValue ?: 0)
                                 repository.setSettings(next)
                                 settings = next
-                                toast = "Retention updated."
+                                repository.notify("Retention updated.")
                             } catch (e: Exception) {
                                 error = e.message ?: "Could not save retention"
                             } finally {
@@ -583,7 +612,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Save retention") }
+                ) { Text(if (busy) "Saving…" else "Save retention") }
             }
         }
         item {
@@ -596,11 +625,10 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         scope.launch {
                             busy = true
                             error = ""
-                            toast = ""
                             try {
                                 repository.shrinkDatabase()
                                 loadSize()
-                                toast = "Database compacted."
+                                repository.notify("Database compacted.")
                             } catch (e: Exception) {
                                 error = e.message ?: "Could not compact database"
                             } finally {
@@ -642,7 +670,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 try {
                     repository.clearStatistics()
                     loadSize()
-                    toast = "Statistics cleared."
+                    repository.notify("Statistics cleared.")
                 } catch (e: Exception) {
                     error = e.message ?: "Could not clear statistics"
                 } finally {

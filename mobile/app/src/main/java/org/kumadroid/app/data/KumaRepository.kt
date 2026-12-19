@@ -86,6 +86,11 @@ class KumaRepository(private val context: Context) {
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    /** Shows a transient message in the app-wide snackbar. */
+    fun notify(message: String) {
+        _messages.tryEmit(message)
+    }
+
     private var monitorRevision = 0L
 
     init {

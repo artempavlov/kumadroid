@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -178,6 +179,7 @@ private fun KumaApp(repository: KumaRepository) {
 @Composable
 private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar: SnackbarHostState) {
     val scope = rememberCoroutineScope()
+    val stateHolder = rememberSaveableStateHolder()
     val status by repository.status.collectAsStateWithLifecycle()
     val current = navigator.current
     val showTabs = current in tabScreens
@@ -213,6 +215,7 @@ private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar
                 }
             }
             Box(Modifier.fillMaxSize()) {
+                stateHolder.SaveableStateProvider(current.toString()) {
                 when (current) {
                     Screen.Dashboard -> DashboardScreen(
                         repository = repository,
@@ -287,7 +290,11 @@ private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar
                     Screen.Appearance -> AppearanceScreen(repository, onBack = { navigator.pop() })
                     Screen.DockerHosts -> SubSettingsScreen(repository, SubSettingsScreen.Kind.DockerHosts, { navigator.pop() })
                     Screen.Proxies -> SubSettingsScreen(repository, SubSettingsScreen.Kind.Proxies, { navigator.pop() })
-                    Screen.ReverseProxy -> ReverseProxyScreen(repository, onBack = { navigator.pop() })
+                    Screen.ReverseProxy -> ReverseProxyScreen(
+                        repository,
+                        onBack = { navigator.pop() },
+                        onOpenGeneralSettings = { navigator.push(Screen.GeneralSettings) },
+                    )
                     Screen.RemoteBrowsers -> SubSettingsScreen(repository, SubSettingsScreen.Kind.RemoteBrowsers, { navigator.pop() })
                     Screen.GeneralSettings -> SubSettingsScreen(repository, SubSettingsScreen.Kind.General, { navigator.pop() })
                     Screen.SecuritySettings -> SubSettingsScreen(repository, SubSettingsScreen.Kind.Security, { navigator.pop() })
@@ -317,6 +324,7 @@ private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar
                         cloneFromId = (current as Screen.MaintenanceEdit).cloneFrom,
                         onBack = { navigator.pop() },
                     )
+                }
                 }
             }
         }

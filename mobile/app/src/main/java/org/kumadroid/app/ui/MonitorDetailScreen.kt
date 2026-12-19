@@ -37,7 +37,10 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +51,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,7 +110,7 @@ fun MonitorDetailScreen(
     var history by remember { mutableStateOf<List<Beat>>(emptyList()) }
     var chart by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var historyHours by remember { mutableIntStateOf(24) }
-    var chartHours by remember { mutableIntStateOf(24) }
+    var chartHours by rememberSaveable { mutableIntStateOf(24) }
     var loadingHistory by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -114,8 +118,9 @@ fun MonitorDetailScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var screenshot by remember { mutableStateOf<ImageBitmap?>(null) }
     var screenshotError by remember { mutableStateOf("") }
+    var screenshotLoading by remember { mutableStateOf(false) }
     var screenshotReload by remember { mutableIntStateOf(0) }
-    var pushLanguage by remember { mutableStateOf("javascript-fetch") }
+    var pushLanguage by rememberSaveable { mutableStateOf("javascript-fetch") }
     var pushCode by remember { mutableStateOf("") }
     var pushCodeError by remember { mutableStateOf("") }
     val screenshotPath = monitor?.json?.str("screenshot").orEmpty()
@@ -156,8 +161,10 @@ fun MonitorDetailScreen(
         if (screenshotPath.isBlank()) {
             screenshot = null
             screenshotError = ""
+            screenshotLoading = false
             return@LaunchedEffect
         }
+        screenshotLoading = true
         try {
             val bytes = repository.fetchImage(screenshotPath)
             val decoded = withContext(Dispatchers.IO) {
@@ -173,6 +180,8 @@ fun MonitorDetailScreen(
         } catch (e: Exception) {
             screenshot = null
             screenshotError = e.message ?: "Could not load screenshot"
+        } finally {
+            screenshotLoading = false
         }
     }
 
@@ -298,16 +307,33 @@ fun MonitorDetailScreen(
                             }
                             if (monitor.displayTarget().isNotBlank()) {
                                 Spacer(Modifier.height(7.dp))
-                                Text(
-                                    monitor.displayTarget(),
-                                    style = MaterialTheme.typography.bodySmall.merge(fontFamily = FontFamily.Monospace),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable {
-                                        clipboard.setText(AnnotatedString(monitor.displayTarget()))
-                                    },
-                                )
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            clipboard.setText(AnnotatedString(monitor.displayTarget()))
+                                            repository.notify("Target copied")
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        monitor.displayTarget(),
+                                        style = MaterialTheme.typography.bodySmall.merge(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = "Copy target",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -372,7 +398,10 @@ fun MonitorDetailScreen(
                             pushUrl,
                             style = MaterialTheme.typography.bodySmall.merge(fontFamily = FontFamily.Monospace),
                         )
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(pushUrl)) }) {
+                        TextButton(onClick = {
+                            clipboard.setText(AnnotatedString(pushUrl))
+                            repository.notify("Push URL copied")
+                        }) {
                             Text("Copy push URL")
                         }
                         PickerField(
@@ -405,7 +434,10 @@ fun MonitorDetailScreen(
                                         .padding(10.dp)
                                         .verticalScroll(rememberScrollState()),
                                 )
-                                TextButton(onClick = { clipboard.setText(AnnotatedString(pushCode)) }) {
+                                TextButton(onClick = {
+                                    clipboard.setText(AnnotatedString(pushCode))
+                                    repository.notify("Code example copied")
+                                }) {
                                     Text("Copy code")
                                 }
                             }
@@ -424,12 +456,31 @@ fun MonitorDetailScreen(
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     FormSection("Latest screenshot") {
                         when {
-                            screenshot != null -> Image(
-                                bitmap = screenshot!!,
-                                contentDescription = "Latest browser screenshot",
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)),
-                                contentScale = ContentScale.FillWidth,
-                            )
+                            screenshotLoading && screenshot == null -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text(
+                                    "Loading screenshot…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            screenshot != null -> {
+                                Image(
+                                    bitmap = screenshot!!,
+                                    contentDescription = "Latest browser screenshot",
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)),
+                                    contentScale = ContentScale.FillWidth,
+                                )
+                                if (screenshotLoading) {
+                                    LinearProgressIndicator(
+                                        Modifier.fillMaxWidth(),
+                                        color = KumaColors.Brand,
+                                    )
+                                }
+                            }
                             screenshotError.isNotBlank() -> InfoBanner(screenshotError, tone = KumaColors.Down)
                             else -> Text(
                                 "No screenshot has been captured yet.",
@@ -437,7 +488,12 @@ fun MonitorDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        TextButton(onClick = { screenshotReload++ }) { Text("Reload screenshot") }
+                        TextButton(
+                            onClick = { screenshotReload++ },
+                            enabled = !screenshotLoading,
+                        ) {
+                            Text(if (screenshotLoading) "Reloading…" else "Reload screenshot")
+                        }
                     }
                 }
             }

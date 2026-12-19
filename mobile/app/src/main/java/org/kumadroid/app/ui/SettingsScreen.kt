@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Api
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
@@ -41,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.kumadroid.app.BrandMark
@@ -81,10 +83,23 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(baseUrl.ifBlank { "Not connected" }, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            baseUrl.ifBlank { "Not connected" },
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             buildString {
-                                append(if (status == ConnectionStatus.Connected) "Connected" else status.name)
+                                append(
+                                    when (status) {
+                                        ConnectionStatus.Connected -> "Connected"
+                                        ConnectionStatus.Connecting -> "Connecting…"
+                                        ConnectionStatus.Error -> "Reconnecting…"
+                                        ConnectionStatus.LoggedOut -> "Signed out"
+                                        ConnectionStatus.Idle -> "Not connected"
+                                    }
+                                )
                                 if (username.isNotBlank()) append(" · $username")
                                 if (server.version.isNotBlank()) append(" · v${server.version}")
                             },
@@ -208,6 +223,14 @@ private fun SettingsRow(
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.bodyLarge, color = tint)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (tint != MaterialTheme.colorScheme.error) {
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
     }

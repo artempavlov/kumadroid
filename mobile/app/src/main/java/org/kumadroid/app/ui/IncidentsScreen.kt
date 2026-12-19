@@ -1,6 +1,8 @@
 package org.kumadroid.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,9 +11,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -23,6 +27,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -42,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -111,6 +117,13 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
         }
         if (error.isNotBlank()) {
             item { InfoBanner(error, Modifier.padding(16.dp), KumaColors.Down) }
+        }
+        if (loading && incidents.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = KumaColors.Brand)
+                }
+            }
         }
         if (incidents.isEmpty() && !loading) {
             item {
@@ -234,6 +247,7 @@ private fun IncidentCard(
     var menu by remember { mutableStateOf(false) }
     val style = incident.optString("style", "warning")
     val color = incidentColor(style)
+    val styleLabel = incidentStyles.firstOrNull { it.first == style }?.second ?: style.replaceFirstChar { it.uppercase() }
     val active = incident.bool("active")
     KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.Top) {
@@ -243,9 +257,10 @@ private fun IncidentCard(
                         incident.optString("title", "Incident"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (incident.bool("pin")) {
-                        Icon(Icons.Default.PushPin, null, tint = color, modifier = Modifier.height(16.dp))
+                        Icon(Icons.Default.PushPin, "Pinned", tint = color, modifier = Modifier.size(16.dp))
                     }
                 }
                 Text(
@@ -260,8 +275,11 @@ private fun IncidentCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     StatusPill(if (active) 2 else 1, if (active) "Active" else "Resolved")
+                    Box(
+                        Modifier.size(8.dp).clip(CircleShape).background(color),
+                    )
                     Text(
-                        incident.optString("createdDate").replace("T", " ").take(16),
+                        "$styleLabel · ${incident.optString("createdDate").replace("T", " ").take(16)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -282,8 +300,8 @@ private fun IncidentCard(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("Delete", color = KumaColors.Down) },
-                    leadingIcon = { Icon(Icons.Default.Delete, null, tint = KumaColors.Down) },
+                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
                     onClick = { menu = false; onDelete() },
                 )
             }
@@ -312,19 +330,16 @@ private fun IncidentEditorDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it },
-                    label = { Text("Content") },
+                Field("Title", title, { title = it }, isError = title.isBlank() && content.isNotBlank())
+                Field(
+                    "Content",
+                    content,
+                    { content = it },
+                    singleLine = false,
                     minLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 8,
+                    supporting = "Visible to everyone viewing the status page.",
+                    isError = content.isBlank() && title.isNotBlank(),
                 )
                 PickerField(
                     label = "Style",
@@ -335,10 +350,12 @@ private fun IncidentEditorDialog(
                 // Uptime Kuma always pins newly posted incidents; the switch only
                 // has an effect when an existing incident is edited.
                 if (initial != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Pin to top", modifier = Modifier.weight(1f))
-                        Switch(checked = pin, onCheckedChange = { pin = it })
-                    }
+                    SwitchRow(
+                        title = "Pin to top",
+                        checked = pin,
+                        onCheckedChange = { pin = it },
+                        subtitle = "Keep this incident above unpinned posts.",
+                    )
                 }
                 if (error.isNotBlank()) {
                     Text(error, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)

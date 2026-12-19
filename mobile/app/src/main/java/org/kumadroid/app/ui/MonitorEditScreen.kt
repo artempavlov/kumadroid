@@ -1,6 +1,7 @@
 package org.kumadroid.app.ui
 
 import android.annotation.SuppressLint
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -117,6 +118,8 @@ private class MonitorForm(initial: JSONObject) {
         json.put("notificationIDList", map)
         revision++
     }
+
+    fun snapshot(): String = json.toString()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -148,6 +151,9 @@ fun MonitorEditScreen(
     var createdMonitorId by remember { mutableStateOf<Long?>(null) }
     var gameOptions by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var pm2Options by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var initialSnapshot by remember { mutableStateOf<String?>(null) }
+    var showDiscard by remember { mutableStateOf(false) }
+    var pendingType by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(monitorId, cloneFromId) {
         try {
@@ -175,6 +181,7 @@ fun MonitorEditScreen(
                 base.put("pushToken", MonitorCatalog.newPushToken())
             }
             form = MonitorForm(base)
+            initialSnapshot = base.toString()
             val parsedTags = mutableListOf<MonitorTag>()
             val arr = existing?.optJSONArray("tags") ?: JSONArray()
             for (i in 0 until arr.length()) {
@@ -425,6 +432,16 @@ fun MonitorEditScreen(
     }
 
     val type = current.text("type", "http")
+    val formRevision = current.revision
+    val initialTagIds = remember(oldTags) { oldTags.map { it.id }.toSet() }
+    val dirty = initialSnapshot != null && (
+        current.snapshot() != initialSnapshot || selectedTagIds.toSet() != initialTagIds
+    )
+    fun attemptBack() {
+        if (dirty && !saving) showDiscard = true else onBack()
+    }
+    BackHandler(enabled = dirty && !saving) { showDiscard = true }
+
     // A group cannot be moved under itself or one of its descendants.
     val unavailableParents = mutableSetOf<Long>()
     fun markDescendants(id: Long) {
@@ -467,42 +484,44 @@ fun MonitorEditScreen(
         }
     }
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 32.dp),
-    ) {
-        item {
-            TopBar(
-                if (monitorId == null) {
-                    if (cloneFromId != null) "Clone monitor" else "New monitor"
-                } else "Edit monitor",
-                subtitle = current.text("name").ifBlank { MonitorCatalog.label(type) },
-                onBack = onBack,
-                actions = {
-                    TextButton(onClick = { save() }, enabled = !saving) {
-                        Text(if (saving) "Saving…" else "Save")
-                    }
-                },
-            )
-        }
+    Column(Modifier.fillMaxSize()) {
+        TopBar(
+            if (monitorId == null) {
+                if (cloneFromId != null) "Clone monitor" else "New monitor"
+            } else "Edit monitor",
+            subtitle = current.text("name").ifBlank { MonitorCatalog.label(type) },
+            onBack = { attemptBack() },
+            actions = {
+                TextButton(onClick = { save() }, enabled = !saving) {
+                    Text(if (saving) "Saving…" else "Save")
+                }
+            },
+        )
         if (saveError.isNotBlank()) {
-            item { InfoBanner(saveError, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down) }
+            InfoBanner(saveError, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down)
         }
-
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 32.dp),
+        ) {
         item {
             FormSection("Monitor") {
                 Field("Name", current.text("name"), { current.set("name", it) }, placeholder = "My website")
-                PickerField(
+                SearchablePickerField(
                     "Monitor type",
                     type,
                     MonitorCatalog.types.map { it to MonitorCatalog.label(it) },
-                    ::changeType,
+                    { newType -> if (newType != type) pendingType = newType },
+                    dialogTitle = "Monitor type",
+                    searchPlaceholder = "Search monitor types…",
                 )
-                PickerField(
+                SearchablePickerField(
                     "Parent group",
                     parentValue,
                     listOf("" to "No group") + groups.map { it.id.toString() to it.name },
                     { current.set("parent", if (it.isBlank()) JSONObject.NULL else it) },
+                    dialogTitle = "Parent group",
+                    searchPlaceholder = "Search groups…",
                 )
                 if (type == "push") {
                     InfoBanner(
@@ -571,11 +590,13 @@ fun MonitorEditScreen(
                             if (currentProcess.isNotBlank() && choices.none { it.first == currentProcess }) {
                                 choices.add(0, currentProcess to currentProcess)
                             }
-                            PickerField(
+                            SearchablePickerField(
                                 "Process name",
                                 currentProcess,
                                 listOf("" to "Select a process") + choices,
                                 { current.set("system_service_name", it) },
+                                dialogTitle = "PM2 process",
+                                searchPlaceholder = "Search processes…",
                             )
                         } else {
                             Field("Process name", current.text("system_service_name"), { current.set("system_service_name", it) }, placeholder = "my-process")
@@ -963,11 +984,13 @@ fun MonitorEditScreen(
                         if (currentGame.isNotBlank() && choices.none { it.first == currentGame }) {
                             choices.add(0, currentGame to currentGame)
                         }
-                        PickerField(
+                        SearchablePickerField(
                             "Game",
                             currentGame,
                             listOf("" to "Select a game") + choices,
                             { current.set("game", it) },
+                            dialogTitle = "GameDig game",
+                            searchPlaceholder = "Search games…",
                         )
                     } else {
                         Field("Game", current.text("game"), { current.set("game", it) }, placeholder = "minecraft")
@@ -1052,7 +1075,7 @@ fun MonitorEditScreen(
                             notification.str("name"),
                             current.notificationEnabled(notification.long("id")),
                             { current.toggleNotification(notification.long("id"), it) },
-                            subtitle = notification.str("type"),
+                            subtitle = notificationTypeLabel(notification.str("type")),
                         )
                     }
                 }
@@ -1082,10 +1105,6 @@ fun MonitorEditScreen(
 
         item {
             Column(Modifier.padding(20.dp, 16.dp)) {
-                if (saveError.isNotBlank()) {
-                    InfoBanner(saveError, tone = KumaColors.Down)
-                    Spacer(Modifier.height(10.dp))
-                }
                 Button(
                     onClick = { save() },
                     enabled = !saving,
@@ -1110,6 +1129,32 @@ fun MonitorEditScreen(
                     )
                 }
             }
+        }
+        }
+    }
+
+    pendingType?.let { targetType ->
+        ConfirmDialog(
+            title = "Change monitor type?",
+            message = "Switching from ${MonitorCatalog.label(type)} to ${MonitorCatalog.label(targetType)} resets type-specific settings. Shared settings such as name, schedule and notifications are kept.",
+            confirmLabel = "Change type",
+            onDismiss = { pendingType = null },
+        ) {
+            pendingType = null
+            changeType(targetType)
+        }
+    }
+
+    if (showDiscard) {
+        ConfirmDialog(
+            title = "Discard changes?",
+            message = "Your changes to this monitor have not been saved.",
+            confirmLabel = "Discard",
+            destructive = true,
+            onDismiss = { showDiscard = false },
+        ) {
+            showDiscard = false
+            onBack()
         }
     }
 }

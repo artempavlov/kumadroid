@@ -2,8 +2,10 @@ package org.kumadroid.app.ui
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -51,6 +53,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -122,6 +127,38 @@ fun StatusPageEditScreen(
     var showAddGroup by remember { mutableStateOf(false) }
     var addMonitorsTo by remember { mutableStateOf<Int?>(null) }
     var monitorSettings by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var pendingDeleteGroup by remember { mutableStateOf<Int?>(null) }
+    var initialSnapshot by remember { mutableStateOf<String?>(null) }
+    var showDiscard by remember { mutableStateOf(false) }
+
+    fun stateKey(): String = listOf(
+        title,
+        slugValue,
+        description,
+        logo,
+        theme,
+        autoRefresh,
+        showTags.toString(),
+        showPoweredBy.toString(),
+        showOnlyLastHeartbeat.toString(),
+        showCertificateExpiry.toString(),
+        footerText,
+        customCss,
+        rssTitle,
+        analyticsType,
+        analyticsId,
+        analyticsScriptUrl,
+        domains,
+        groups,
+    ).joinToString("|")
+
+    val dirty = initialSnapshot != null && stateKey() != initialSnapshot
+
+    fun attemptBack() {
+        if (dirty && !saving) showDiscard = true else onBack()
+    }
+
+    BackHandler(enabled = dirty && !saving) { showDiscard = true }
 
     val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -223,6 +260,7 @@ fun StatusPageEditScreen(
                 applyGroups(data.optJSONArray("publicGroupList"))
             }
             error = ""
+            if (groupsLoaded) initialSnapshot = stateKey()
         } catch (e: Exception) {
             error = e.message ?: "Could not load status page"
         } finally {
@@ -308,7 +346,7 @@ fun StatusPageEditScreen(
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp)) {
         item {
-            TopBar("Edit status page", subtitle = "/$slug", onBack = onBack) {
+            TopBar("Edit status page", subtitle = "/$slug", onBack = { attemptBack() }) {
                 IconButton(onClick = onPreview) { Icon(Icons.Default.Visibility, contentDescription = "Preview") }
                 IconButton(onClick = onIncidents) { Icon(Icons.Default.Report, contentDescription = "Incidents") }
                 TextButton(onClick = { save() }, enabled = !saving && groupsLoaded) {
@@ -335,11 +373,34 @@ fun StatusPageEditScreen(
                 )
                 Field("Description", description, { description = it }, singleLine = false, minLines = 2, maxLines = 5)
                 if (logo.startsWith("data:image/")) {
-                    Text(
-                        "Logo image selected from this device.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    val preview = remember(logo) {
+                        runCatching {
+                            val bytes = Base64.decode(logo.substringAfter(','), Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        }.getOrNull()
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (preview != null) {
+                            Image(
+                                bitmap = preview,
+                                contentDescription = "Logo preview",
+                                modifier = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)),
+                                contentScale = ContentScale.Fit,
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Logo image selected from this device.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "Save the page to upload it.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 } else {
                     Field(
                         "Logo URL",
@@ -467,9 +528,7 @@ fun StatusPageEditScreen(
                             }
                         }
                     } else null,
-                    onDelete = {
-                        groups = groups.toMutableList().also { it.removeAt(groupIndex) }
-                    },
+                    onDelete = { pendingDeleteGroup = groupIndex },
                 )
             }
         }
@@ -512,6 +571,37 @@ fun StatusPageEditScreen(
                     }
                 },
             )
+        }
+    }
+
+    if (showDiscard) {
+        ConfirmDialog(
+            title = "Discard changes?",
+            message = "Your changes to this status page have not been saved.",
+            confirmLabel = "Discard",
+            destructive = true,
+            onDismiss = { showDiscard = false },
+        ) {
+            showDiscard = false
+            onBack()
+        }
+    }
+
+    pendingDeleteGroup?.let { index ->
+        val group = groups.getOrNull(index)
+        if (group != null) {
+            ConfirmDialog(
+                title = "Delete monitor group?",
+                message = "“${group.name.ifBlank { "Untitled group" }}” will be removed from the status page when you save.",
+                confirmLabel = "Delete group",
+                destructive = true,
+                onDismiss = { pendingDeleteGroup = null },
+            ) {
+                pendingDeleteGroup = null
+                groups = groups.toMutableList().also { if (index in it.indices) it.removeAt(index) }
+            }
+        } else {
+            androidx.compose.runtime.LaunchedEffect(index) { pendingDeleteGroup = null }
         }
     }
 
@@ -594,7 +684,7 @@ private fun GroupCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        monitor?.type ?: "unknown",
+                        monitor?.let { MonitorCatalog.label(it.type) } ?: "Unknown monitor",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -23,6 +23,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,12 +31,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.kumadroid.app.data.KumaRepository
+import org.kumadroid.app.data.KumaStatus
 import org.kumadroid.app.data.Maintenance
 
 @Composable
@@ -82,6 +86,7 @@ fun MaintenancesScreen(
                         try {
                             if (maintenance.active) repository.pauseMaintenance(maintenance.id)
                             else repository.resumeMaintenance(maintenance.id)
+                            repository.refreshAll()
                         } catch (e: Exception) {
                             error = e.message ?: "Could not update maintenance"
                         }
@@ -124,6 +129,7 @@ private fun MaintenanceCard(
     var menu by remember { mutableStateOf(false) }
     val active = maintenance.active
     val strategy = maintenance.strategy
+    val badge = maintenanceBadge(maintenance)
     val dates = maintenance.json.optJSONArray("dateRange")
     // Recurring windows send [null, null], and org.json renders JSON null as "null".
     fun dateAt(index: Int): String =
@@ -131,15 +137,22 @@ private fun MaintenanceCard(
     val start = dateAt(0)
     val end = dateAt(1)
     KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), onClick = onClick) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         maintenance.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                    StatusPill(if (active) 3 else -1, if (active) "Active" else "Paused")
+                    StatusPill(badge.first, badge.second)
                 }
                 Text(
                     strategyLabel(strategy),
@@ -188,12 +201,22 @@ private fun MaintenanceCard(
                     onClick = { menu = false; onClone() },
                 )
                 DropdownMenuItem(
-                    text = { Text("Delete", color = KumaColors.Down) },
-                    leadingIcon = { Icon(Icons.Default.Delete, null, tint = KumaColors.Down) },
+                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                    colors = MenuDefaults.itemColors(textColor = MaterialTheme.colorScheme.error),
                     onClick = { menu = false; onDelete() },
                 )
             }
         }
+    }
+}
+
+private fun maintenanceBadge(maintenance: Maintenance): Pair<Int, String> {
+    if (!maintenance.active) return -1 to "Paused"
+    return when (maintenance.status.lowercase()) {
+        "under-maintenance", "in-progress" -> KumaStatus.MAINTENANCE to "In progress"
+        "scheduled" -> KumaStatus.PENDING to "Scheduled"
+        else -> KumaStatus.MAINTENANCE to "Active"
     }
 }
 

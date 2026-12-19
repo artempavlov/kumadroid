@@ -27,6 +27,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.kumadroid.app.data.KumaRepository
+import org.kumadroid.app.data.KumaStatus
 import org.kumadroid.app.data.StatusPage
 import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.str
@@ -156,23 +158,23 @@ private fun StatusPageCard(
     KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp), onClick = onOpen) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
                         page.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                    if (page.published) {
-                        Text(
-                            "PUBLIC",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = KumaColors.Up,
-                            modifier = Modifier
-                                .padding(top = 2.dp),
-                        )
-                    }
+                    StatusPill(
+                        status = if (page.published) KumaStatus.UP else -1,
+                        label = if (page.published) "Public" else "Draft",
+                    )
                 }
                 Text(
                     "/${page.slug}",
@@ -211,8 +213,9 @@ private fun StatusPageCard(
                     onClick = { menu = false; onIncidents() },
                 )
                 DropdownMenuItem(
-                    text = { Text("Delete") },
-                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                    colors = MenuDefaults.itemColors(textColor = MaterialTheme.colorScheme.error),
                     onClick = { menu = false; onDelete() },
                 )
             }
@@ -228,28 +231,55 @@ private fun StatusPageCard(
 
 private val statusPageSlugPattern = Regex("^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
+fun statusPageSlugify(value: String): String =
+    value.lowercase()
+        .replace(Regex("[^a-z0-9]+"), "-")
+        .trim('-')
+        .take(64)
+
 @Composable
 private fun AddStatusPageDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit) {
     var title by remember { mutableStateOf("") }
     var slug by remember { mutableStateOf("") }
+    var slugEdited by remember { mutableStateOf(false) }
     val slugValid = statusPageSlugPattern.matches(slug)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New status page") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Field("Title", title, { title = it }, placeholder = "Service status")
+                Field(
+                    "Title",
+                    title,
+                    { value ->
+                        title = value
+                        if (!slugEdited) slug = statusPageSlugify(value)
+                    },
+                    placeholder = "Service status",
+                )
                 Field(
                     "Slug",
                     slug,
-                    { value -> slug = value.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' } },
+                    { value ->
+                        slugEdited = true
+                        slug = value.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' }
+                    },
                     placeholder = "service-status",
-                    supporting = if (slug.isNotEmpty() && !slugValid) {
-                        "Use lowercase letters, digits, and single hyphens between words."
-                    } else {
-                        "Used in the public URL /status/service-status"
+                    supporting = when {
+                        slug.isNotEmpty() && !slugValid ->
+                            "Use lowercase letters, digits, and single hyphens between words."
+                        slugValid -> "Public URL: /status/$slug"
+                        else -> "Lowercase letters, digits and hyphens only."
                     },
                 )
+                if (slugEdited && statusPageSlugify(title).isNotEmpty() && slug != statusPageSlugify(title)) {
+                    TextButton(onClick = {
+                        slug = statusPageSlugify(title)
+                        slugEdited = false
+                    }) {
+                        Text("Generate slug from title")
+                    }
+                }
             }
         },
         confirmButton = {

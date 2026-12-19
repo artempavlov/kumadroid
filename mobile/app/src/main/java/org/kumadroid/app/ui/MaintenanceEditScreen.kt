@@ -1,6 +1,8 @@
 package org.kumadroid.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,14 +16,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,7 +51,11 @@ import org.json.JSONObject
 import org.kumadroid.app.data.KumaRepository
 import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.str
+import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -97,7 +112,7 @@ private fun parseTime(value: String?): JSONObject {
         .put("minutes", parts.getOrNull(1)?.toIntOrNull() ?: 0)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MaintenanceEditScreen(
     repository: KumaRepository,
@@ -132,6 +147,38 @@ fun MaintenanceEditScreen(
     var allPages by remember { mutableStateOf(false) }
     var showMonitorPicker by remember { mutableStateOf(false) }
     var showPagePicker by remember { mutableStateOf(false) }
+    var dateTarget by remember { mutableStateOf<String?>(null) }
+    var timeTarget by remember { mutableStateOf<String?>(null) }
+    var initialSnapshot by remember { mutableStateOf<String?>(null) }
+    var showDiscard by remember { mutableStateOf(false) }
+
+    fun stateKey(): String = listOf(
+        title,
+        description,
+        strategy,
+        active.toString(),
+        cron,
+        duration,
+        intervalDay,
+        timezone,
+        dateStart,
+        dateEnd,
+        timeStart,
+        timeEnd,
+        weekdays.sorted().joinToString(","),
+        daysOfMonth.sorted().joinToString(","),
+        selectedMonitors.sorted().joinToString(","),
+        selectedPages.sorted().joinToString(","),
+        allPages.toString(),
+    ).joinToString("|")
+
+    val dirty = initialSnapshot != null && stateKey() != initialSnapshot
+
+    fun attemptBack() {
+        if (dirty && !saving) showDiscard = true else onBack()
+    }
+
+    BackHandler(enabled = dirty && !saving) { showDiscard = true }
 
     LaunchedEffect(maintenanceId, cloneFromId) {
         loading = true
@@ -177,6 +224,7 @@ fun MaintenanceEditScreen(
                 allPages = statusPages.isNotEmpty() && statusPages.all { it.id in selectedPages }
             }
             error = ""
+            initialSnapshot = stateKey()
         } catch (e: Exception) {
             error = e.message ?: "Could not load maintenance"
         } finally {
@@ -308,7 +356,7 @@ fun MaintenanceEditScreen(
                 if (maintenanceId == null || maintenanceId <= 0) {
                     if (cloneFromId != null && cloneFromId > 0) "Clone maintenance" else "New maintenance"
                 } else "Edit maintenance",
-                onBack = onBack,
+                onBack = { attemptBack() },
                 actions = {
                     TextButton(onClick = { save() }, enabled = !saving && !loading) {
                         Text(if (saving) "Saving…" else "Save")
@@ -366,19 +414,64 @@ fun MaintenanceEditScreen(
                         if (strategy == "recurring-interval" || strategy == "recurring-weekday" || strategy == "recurring-day-of-month") {
                             Text("Daily time window", style = MaterialTheme.typography.labelMedium)
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Field("From (HH:mm)", timeStart, { timeStart = it }, Modifier.weight(1f))
-                                Field("To (HH:mm)", timeEnd, { timeEnd = it }, Modifier.weight(1f))
+                                Field(
+                                    "From (HH:mm)", timeStart, { timeStart = it }, Modifier.weight(1f),
+                                    trailing = {
+                                        IconButton(onClick = { timeTarget = "start" }) {
+                                            Icon(Icons.Default.Schedule, contentDescription = "Pick start time")
+                                        }
+                                    },
+                                )
+                                Field(
+                                    "To (HH:mm)", timeEnd, { timeEnd = it }, Modifier.weight(1f),
+                                    trailing = {
+                                        IconButton(onClick = { timeTarget = "end" }) {
+                                            Icon(Icons.Default.Schedule, contentDescription = "Pick end time")
+                                        }
+                                    },
+                                )
                             }
                         }
                         if (strategy != "manual") {
                             Text("Effective date range", style = MaterialTheme.typography.labelMedium)
-                            Field("Start", dateStart, { dateStart = it }, placeholder = "2026-11-19T09:00")
-                            Field("End", dateEnd, { dateEnd = it }, placeholder = "2026-11-19T10:00")
+                            Field(
+                                "Start", dateStart, { dateStart = it }, placeholder = "2026-11-19T09:00",
+                                trailing = {
+                                    Row {
+                                        IconButton(onClick = { dateTarget = "start" }) {
+                                            Icon(Icons.Default.DateRange, contentDescription = "Pick start date")
+                                        }
+                                        IconButton(onClick = { timeTarget = "dateStart" }) {
+                                            Icon(Icons.Default.Schedule, contentDescription = "Pick start time")
+                                        }
+                                    }
+                                },
+                            )
+                            Field(
+                                "End", dateEnd, { dateEnd = it }, placeholder = "2026-11-19T10:00",
+                                trailing = {
+                                    Row {
+                                        IconButton(onClick = { dateTarget = "end" }) {
+                                            Icon(Icons.Default.DateRange, contentDescription = "Pick end date")
+                                        }
+                                        IconButton(onClick = { timeTarget = "dateEnd" }) {
+                                            Icon(Icons.Default.Schedule, contentDescription = "Pick end time")
+                                        }
+                                    }
+                                },
+                            )
                         }
                         if (strategy == "single") {
+                            val selectedRange = run {
+                                val start = runCatching { LocalDateTime.parse(dateStart, dateTimeFormat) }.getOrNull()
+                                val end = runCatching { LocalDateTime.parse(dateEnd, dateTimeFormat) }.getOrNull()
+                                if (start != null && end != null) {
+                                    java.time.Duration.between(start, end).toMinutes()
+                                } else -1L
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(15 to "15m", 30 to "30m", 60 to "1h", 240 to "4h").forEach { (minutes, label) ->
-                                    ChipButton(label, false) {
+                                    ChipButton(label, selectedRange == minutes.toLong()) {
                                         val start = runCatching { LocalDateTime.parse(dateStart, dateTimeFormat) }.getOrNull() ?: return@ChipButton
                                         dateEnd = start.plusMinutes(minutes.toLong()).format(dateTimeFormat)
                                     }
@@ -438,7 +531,90 @@ fun MaintenanceEditScreen(
             onDismiss = { showPagePicker = false },
         )
     }
+    if (showDiscard) {
+        ConfirmDialog(
+            title = "Discard changes?",
+            message = "Your changes to this maintenance have not been saved.",
+            confirmLabel = "Discard",
+            destructive = true,
+            onDismiss = { showDiscard = false },
+        ) {
+            showDiscard = false
+            onBack()
+        }
+    }
+    dateTarget?.let { target ->
+        val current = if (target == "start") dateStart else dateEnd
+        val parsed = runCatching { LocalDateTime.parse(current, dateTimeFormat) }.getOrNull()
+        val initialDate = parsed?.toLocalDate() ?: LocalDate.now()
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+        )
+        DatePickerDialog(
+            onDismissRequest = { dateTarget = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    val selected = pickerState.selectedDateMillis
+                    if (selected != null) {
+                        val date = Instant.ofEpochMilli(selected).atZone(ZoneOffset.UTC).toLocalDate()
+                        val time = parsed?.toLocalTime() ?: LocalTime.of(9, 0)
+                        val formatted = date.atTime(time).format(dateTimeFormat)
+                        if (target == "start") dateStart = formatted else dateEnd = formatted
+                    }
+                    dateTarget = null
+                }) { Text("Select") }
+            },
+            dismissButton = { TextButton(onClick = { dateTarget = null }) { Text("Cancel") } },
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+    timeTarget?.let { target ->
+        val initialTime = when (target) {
+            "start" -> runCatching { LocalTime.parse(timeStart) }.getOrNull() ?: LocalTime.of(2, 0)
+            "end" -> runCatching { LocalTime.parse(timeEnd) }.getOrNull() ?: LocalTime.of(3, 0)
+            "dateStart" -> runCatching { LocalDateTime.parse(dateStart, dateTimeFormat).toLocalTime() }.getOrNull() ?: LocalTime.of(9, 0)
+            else -> runCatching { LocalDateTime.parse(dateEnd, dateTimeFormat).toLocalTime() }.getOrNull() ?: LocalTime.of(10, 0)
+        }
+        val pickerState = rememberTimePickerState(
+            initialHour = initialTime.hour,
+            initialMinute = initialTime.minute,
+            is24Hour = true,
+        )
+        AlertDialog(
+            onDismissRequest = { timeTarget = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    val time = LocalTime.of(pickerState.hour, pickerState.minute)
+                    when (target) {
+                        "start" -> timeStart = time.format(timeFormat)
+                        "end" -> timeEnd = time.format(timeFormat)
+                        "dateStart" -> {
+                            val date = runCatching { LocalDateTime.parse(dateStart, dateTimeFormat).toLocalDate() }.getOrNull() ?: LocalDate.now()
+                            dateStart = date.atTime(time).format(dateTimeFormat)
+                        }
+                        else -> {
+                            val date = runCatching { LocalDateTime.parse(dateEnd, dateTimeFormat).toLocalDate() }.getOrNull()
+                                ?: runCatching { LocalDateTime.parse(dateStart, dateTimeFormat).toLocalDate() }.getOrNull()
+                                ?: LocalDate.now()
+                            dateEnd = date.atTime(time).format(dateTimeFormat)
+                        }
+                    }
+                    timeTarget = null
+                }) { Text("Select") }
+            },
+            dismissButton = { TextButton(onClick = { timeTarget = null }) { Text("Cancel") } },
+            title = { Text(if (target.startsWith("date")) "Select time" else "Daily time window") },
+            text = {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    TimePicker(state = pickerState)
+                }
+            },
+        )
+    }
 }
+
+private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 internal fun formatMaintenanceTime(obj: JSONObject?): String {
     if (obj == null) return "02:00"

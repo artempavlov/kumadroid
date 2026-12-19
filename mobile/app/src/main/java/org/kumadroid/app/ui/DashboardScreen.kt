@@ -1,6 +1,7 @@
 package org.kumadroid.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -40,9 +41,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,8 +91,9 @@ fun DashboardScreen(
     val barStyle by repository.heartbeatBarStyle.collectAsStateWithLifecycle()
     val elapsedStyle by repository.elapsedTimeStyle.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(DashFilter.All) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filterName by rememberSaveable { mutableStateOf(DashFilter.All.name) }
+    val filter = DashFilter.entries.firstOrNull { it.name == filterName } ?: DashFilter.All
     var error by remember { mutableStateOf("") }
     var refreshing by remember { mutableStateOf(false) }
 
@@ -191,9 +195,30 @@ fun DashboardScreen(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SummaryPill("Up", counts.up, KumaColors.Up, Modifier.weight(1f))
-                SummaryPill("Down", counts.down, KumaColors.Down, Modifier.weight(1f))
-                SummaryPill("Paused", counts.paused, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.weight(1f))
+                SummaryPill(
+                    "Up",
+                    counts.up,
+                    KumaColors.Up,
+                    selected = filter == DashFilter.Up,
+                    onClick = { filterName = if (filter == DashFilter.Up) DashFilter.All.name else DashFilter.Up.name },
+                    modifier = Modifier.weight(1f),
+                )
+                SummaryPill(
+                    "Down",
+                    counts.down,
+                    KumaColors.Down,
+                    selected = filter == DashFilter.Down,
+                    onClick = { filterName = if (filter == DashFilter.Down) DashFilter.All.name else DashFilter.Down.name },
+                    modifier = Modifier.weight(1f),
+                )
+                SummaryPill(
+                    "Paused",
+                    counts.paused,
+                    MaterialTheme.colorScheme.onSurfaceVariant,
+                    selected = filter == DashFilter.Paused,
+                    onClick = { filterName = if (filter == DashFilter.Paused) DashFilter.All.name else DashFilter.Paused.name },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
         item {
@@ -205,7 +230,13 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DashFilter.entries.forEach { f ->
-                        ChipButton(f.label, filter == f) { filter = f }
+                        val count = when (f) {
+                            DashFilter.All -> checks.size
+                            DashFilter.Up -> counts.up
+                            DashFilter.Down -> counts.down
+                            DashFilter.Paused -> counts.paused
+                        }
+                        ChipButton("${f.label} ($count)", filter == f) { filterName = f.name }
                     }
                 }
             }
@@ -216,6 +247,7 @@ fun DashboardScreen(
             }
         }
         if (visibleRoots.isEmpty()) {
+            val hasFilters = query.isNotBlank() || filter != DashFilter.All
             item {
                 EmptyState(
                     icon = if (monitors.isEmpty()) Icons.Default.CloudOff else Icons.Default.SearchOff,
@@ -225,8 +257,21 @@ fun DashboardScreen(
                     } else {
                         "Try a different search or status filter."
                     },
-                    actionLabel = if (monitors.isEmpty()) "Add monitor" else null,
-                    onAction = if (monitors.isEmpty()) onAddMonitor else null,
+                    actionLabel = when {
+                        monitors.isEmpty() -> "Add monitor"
+                        hasFilters -> "Clear filters"
+                        else -> null
+                    },
+                    onAction = when {
+                        monitors.isEmpty() -> onAddMonitor
+                        hasFilters -> {
+                            {
+                                query = ""
+                                filterName = DashFilter.All.name
+                            }
+                        }
+                        else -> null
+                    },
                 )
             }
         }
@@ -272,10 +317,21 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun SummaryPill(label: String, count: Int, color: Color, modifier: Modifier = Modifier) {
+private fun SummaryPill(
+    label: String,
+    count: Int,
+    color: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(12.dp)
     Row(
         modifier
-            .background(color.copy(alpha = 0.09f), RoundedCornerShape(12.dp))
+            .clip(shape)
+            .background(color.copy(alpha = if (selected) 0.22f else 0.09f))
+            .border(1.dp, if (selected) color.copy(alpha = 0.55f) else Color.Transparent, shape)
+            .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),

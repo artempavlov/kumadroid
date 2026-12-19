@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,11 +35,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.kumadroid.app.data.KumaRepository
+import org.kumadroid.app.data.KumaStatus
 import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.str
@@ -204,13 +208,84 @@ private fun emptyNotification(type: String = "telegram"): JSONObject = JSONObjec
     .put("isDefault", false)
     .put("applyExisting", false)
 
+private val notificationTypeLabels = mapOf(
+    "alerta" to "Alerta",
+    "AliyunSMS" to "Aliyun SMS",
+    "apprise" to "Apprise",
+    "Bark" to "Bark",
+    "Bitrix24" to "Bitrix24",
+    "ClickUp" to "ClickUp",
+    "DingDing" to "DingTalk",
+    "discord" to "Discord",
+    "Feishu" to "Feishu",
+    "FreeMobile" to "Free Mobile",
+    "GoogleChat" to "Google Chat",
+    "GoogleSheets" to "Google Sheets",
+    "gotify" to "Gotify",
+    "HomeAssistant" to "Home Assistant",
+    "JiraServiceManagement" to "Jira Service Management",
+    "line" to "LINE",
+    "lunasea" to "LunaSea",
+    "matrix" to "Matrix",
+    "mattermost" to "Mattermost",
+    "nextcloudtalk" to "Nextcloud Talk",
+    "ntfy" to "ntfy",
+    "OneBot" to "OneBot",
+    "OneChat" to "OneChat",
+    "Opsgenie" to "Opsgenie",
+    "PagerDuty" to "PagerDuty",
+    "PagerTree" to "PagerTree",
+    "pushover" to "Pushover",
+    "PushDeer" to "PushDeer",
+    "PushPlus" to "PushPlus",
+    "rocket.chat" to "Rocket.Chat",
+    "ServerChan" to "ServerChan",
+    "SIGNL4" to "SIGNL4",
+    "signal" to "Signal",
+    "slack" to "Slack",
+    "smsc" to "SMSC",
+    "SMSEagle" to "SMS Eagle",
+    "SMSGateway" to "SMS Gateway",
+    "SMSManager" to "SMS Manager",
+    "SMSPartner" to "SMS Partner",
+    "SMSPlanet" to "SMS Planet",
+    "smtp" to "Email (SMTP)",
+    "Splunk" to "Splunk",
+    "teams" to "Microsoft Teams",
+    "telegram" to "Telegram",
+    "twilio" to "Twilio",
+    "VK" to "VK",
+    "VKTeams" to "VK Teams",
+    "webhook" to "Webhook",
+    "WeCom" to "WeCom",
+    "Whatsapp360messenger" to "WhatsApp 360 Messenger",
+    "ZohoCliq" to "Zoho Cliq",
+)
+
+internal fun notificationTypeLabel(type: String): String {
+    if (type.isBlank()) return "Unknown provider"
+    notificationTypeLabels[type]?.let { return it }
+    val spaced = type
+        .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
+        .replace(Regex("[_.\\-]+"), " ")
+        .trim()
+    return spaced.split(' ')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { word ->
+            if (word.length <= 3 && word.all { it.isUpperCase() }) word
+            else word.replaceFirstChar { it.uppercase() }
+        }
+        .ifBlank { type }
+}
+
 @Composable
 fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: (JSONObject?) -> Unit) {
     val notifications by repository.notifications.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf("") }
-    var toast by remember { mutableStateOf("") }
+    var testingId by remember { mutableStateOf<Long?>(null) }
+    var testResults by remember { mutableStateOf<Map<Long, Pair<Boolean, String>>>(emptyMap()) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
         item {
@@ -219,7 +294,6 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
             })
         }
         if (error.isNotBlank()) item { InfoBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down) }
-        if (toast.isNotBlank()) item { InfoBanner(toast, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Up) }
         if (notifications.isEmpty()) {
             item {
                 EmptyState(
@@ -232,11 +306,33 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
             }
         }
         items(notifications, key = { it.long("id") }) { notification ->
+            val id = notification.long("id")
+            val active = notification.bool("active", true)
+            val testing = testingId == id
             KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(notification.str("name", "Notification"), style = MaterialTheme.typography.titleMedium)
-                        Text(notification.str("type"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                notification.str("name", "Notification"),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            StatusPill(
+                                status = if (active) KumaStatus.UP else -1,
+                                label = if (active) "Active" else "Disabled",
+                            )
+                        }
+                        Text(
+                            notificationTypeLabel(notification.str("type")),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         if (notification.bool("isDefault")) {
                             Text(
                                 "Default for new monitors",
@@ -250,18 +346,35 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallActionButton("Test", onClick = {
-                        scope.launch {
-                            error = ""
-                            toast = ""
-                            try {
-                                toast = repository.testNotification(notification)
-                            } catch (e: Exception) {
-                                error = e.message ?: "Test failed"
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SmallActionButton(
+                        if (testing) "Testing…" else "Test",
+                        onClick = {
+                            scope.launch {
+                                error = ""
+                                testingId = id
+                                try {
+                                    val message = repository.testNotification(notification)
+                                    testResults = testResults + (id to (true to message))
+                                } catch (e: Exception) {
+                                    testResults = testResults + (id to (false to (e.message ?: "Test failed")))
+                                } finally {
+                                    testingId = null
+                                }
                             }
-                        }
-                    })
+                        },
+                        enabled = testingId == null,
+                    )
+                    if (testing) {
+                        CircularProgressIndicator(Modifier.height(18.dp).width(18.dp), strokeWidth = 2.dp)
+                    }
+                }
+                testResults[id]?.let { (ok, message) ->
+                    Spacer(Modifier.height(8.dp))
+                    InfoBanner(
+                        message,
+                        tone = if (ok) KumaColors.Up else KumaColors.Down,
+                    )
                 }
             }
         }
@@ -297,21 +410,25 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
     var config by remember(draft) { mutableStateOf(initial) }
     var type by remember(draft) { mutableStateOf(initial.str("type", "telegram")) }
     var name by remember(draft) { mutableStateOf(initial.str("name")) }
+    var active by remember(draft) { mutableStateOf(initial.bool("active", true)) }
     var isDefault by remember(draft) { mutableStateOf(initial.bool("isDefault")) }
     var applyExisting by remember(draft) { mutableStateOf(initial.bool("applyExisting")) }
     var rawMode by remember(draft) { mutableStateOf(notificationFields[initial.str("type")].isNullOrEmpty()) }
     var rawText by remember(draft) { mutableStateOf(initial.toString(2)) }
     var error by remember { mutableStateOf("") }
-    var toast by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf("") }
+    var testOk by remember { mutableStateOf(false) }
     val fields = notificationFields[type].orEmpty()
+    val busy = saving || testing
 
     fun currentConfig(): JSONObject {
         if (rawMode) {
             val parsed = JSONObject(rawText)
             parsed.put("type", type)
             parsed.put("name", name.trim())
-            parsed.put("active", true)
+            parsed.put("active", active)
             parsed.put("isDefault", isDefault)
             parsed.put("applyExisting", applyExisting)
             return parsed
@@ -319,7 +436,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
         val out = JSONObject(config.toString())
         out.put("type", type)
         out.put("name", name.trim())
-        out.put("active", true)
+        out.put("active", active)
         out.put("isDefault", isDefault)
         out.put("applyExisting", applyExisting)
         // Numeric fields are edited as text so a minus sign can be typed.
@@ -381,154 +498,188 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
         error = ""
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            TopBar(
-                if (draft == null) "New notification" else "Edit notification",
-                subtitle = type,
-                onBack = onBack,
-                actions = {
-                    TextButton(
-                        enabled = name.isNotBlank() && !busy,
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                error = ""
-                                toast = ""
-                                try {
-                                    val payload = configOrError() ?: return@launch
-                                    repository.saveNotification(payload, initial.optLong("id").takeIf { it > 0 })
-                                    onBack()
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Could not save notification"
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        },
-                    ) { Text("Save") }
-                },
-            )
-        }
-        if (error.isNotBlank()) item { InfoBanner(error, Modifier.fillMaxWidth(), KumaColors.Down) }
-        if (toast.isNotBlank()) item { InfoBanner(toast, Modifier.fillMaxWidth(), KumaColors.Up) }
-        item {
-            FormSection("Provider") {
-                Field("Name", name, { name = it })
-                PickerField("Type", type, notificationTypes.map { it to it }, {
-                    val wasRawMode = rawMode
-                    type = it
-                    val nextConfig = if (wasRawMode) {
-                        // Preserve edits typed in raw mode when switching provider types.
-                        runCatching { JSONObject(rawText) }.getOrElse { JSONObject(config.toString()) }
-                    } else {
-                        JSONObject(config.toString())
-                    }
-                    nextConfig.put("type", it)
-                    config = nextConfig
-                    rawMode = notificationFields[it].isNullOrEmpty()
-                    rawText = nextConfig.toString(2)
-                })
-                SwitchRow("Default for new monitors", isDefault, { isDefault = it })
-                SwitchRow("Apply to existing monitors", applyExisting, { applyExisting = it })
+    fun save() {
+        if (busy || name.isBlank()) return
+        scope.launch {
+            saving = true
+            error = ""
+            try {
+                val payload = configOrError() ?: return@launch
+                repository.saveNotification(payload, initial.optLong("id").takeIf { it > 0 })
+                repository.notify(if (draft == null) "Notification created." else "Notification saved.")
+                onBack()
+            } catch (e: Exception) {
+                error = e.message ?: "Could not save notification"
+            } finally {
+                saving = false
             }
         }
-        if (fields.isNotEmpty() && !rawMode) {
-            item {
-                FormSection("Configuration") {
-                    fields.forEach { field ->
-                        val value = config.str(field.key)
-                        if (field.toggle) {
-                            SwitchRow(field.label, config.bool(field.key), { setField(field.key, it) })
-                        } else if (field.secret) {
-                            PasswordField(field.label, value, { setField(field.key, it) })
-                        } else {
-                            Field(
-                                field.label,
-                                value,
-                                {
-                                    if (field.numeric) {
-                                        // Keep "-" while typing a negative value (Pushover priority can be negative).
-                                        val cleaned = it.filter { ch -> ch.isDigit() || ch == '-' }
-                                        val parsed = cleaned.toIntOrNull()
-                                        if (cleaned.isBlank() || cleaned == "-" || parsed != null) {
-                                            setField(field.key, parsed ?: cleaned)
-                                        }
-                                    } else {
-                                        setField(field.key, it)
-                                    }
-                                },
-                                singleLine = !field.multiline,
-                                keyboardType = if (field.numeric) KeyboardType.Number else KeyboardType.Text,
-                            )
-                        }
-                    }
-                    OutlinedButton(onClick = { editRawJson() }) { Text("Edit raw JSON") }
-                }
+    }
+
+    fun sendTest() {
+        if (busy) return
+        scope.launch {
+            testing = true
+            error = ""
+            testResult = ""
+            try {
+                val payload = configOrError() ?: return@launch
+                testResult = repository.testNotification(payload)
+                testOk = true
+            } catch (e: Exception) {
+                testResult = e.message ?: "Test failed"
+                testOk = false
+            } finally {
+                testing = false
             }
         }
-        if (rawMode) {
-            item {
-                FormSection("Raw JSON") {
-                    if (fields.isNotEmpty()) {
-                        OutlinedButton(onClick = { useGuidedFields() }) { Text("Use guided fields") }
-                    }
-                    Text(
-                        "All provider fields are supported here. Use the exact field names accepted by the server.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Field(
-                        "Configuration", rawText, { rawText = it },
-                        singleLine = false,
-                    )
-                }
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    enabled = !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            error = ""
-                            toast = ""
-                            try {
-                                val payload = configOrError() ?: return@launch
-                                toast = repository.testNotification(payload)
-                            } catch (e: Exception) {
-                                error = e.message ?: "Test failed"
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (busy) "Working…" else "Send test") }
-                Button(
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        TopBar(
+            if (draft == null) "New notification" else "Edit notification",
+            subtitle = notificationTypeLabel(type),
+            onBack = onBack,
+            actions = {
+                TextButton(
                     enabled = name.isNotBlank() && !busy,
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            error = ""
-                            try {
-                                val payload = configOrError() ?: return@launch
-                                repository.saveNotification(payload, initial.optLong("id").takeIf { it > 0 })
-                                onBack()
-                            } catch (e: Exception) {
-                                error = e.message ?: "Could not save notification"
-                            } finally {
-                                busy = false
+                    onClick = { save() },
+                ) { Text(if (saving) "Saving…" else "Save") }
+            },
+        )
+        if (error.isNotBlank()) {
+            InfoBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down)
+        }
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                FormSection("Provider") {
+                    Field("Name", name, { name = it })
+                    SearchablePickerField(
+                        "Type",
+                        type,
+                        notificationTypes.map { it to notificationTypeLabel(it) },
+                        { newType ->
+                            val wasRawMode = rawMode
+                            type = newType
+                            val nextConfig = if (wasRawMode) {
+                                // Preserve edits typed in raw mode when switching provider types.
+                                runCatching { JSONObject(rawText) }.getOrElse { JSONObject(config.toString()) }
+                            } else {
+                                JSONObject(config.toString())
+                            }
+                            nextConfig.put("type", newType)
+                            config = nextConfig
+                            rawMode = notificationFields[newType].isNullOrEmpty()
+                            rawText = nextConfig.toString(2)
+                            testResult = ""
+                        },
+                        dialogTitle = "Notification provider",
+                        searchPlaceholder = "Search providers…",
+                    )
+                    SwitchRow(
+                        "Active",
+                        active,
+                        { active = it },
+                        subtitle = "Disabled providers keep their settings but do not send alerts.",
+                    )
+                    SwitchRow("Default for new monitors", isDefault, { isDefault = it })
+                    SwitchRow("Apply to existing monitors", applyExisting, { applyExisting = it })
+                }
+            }
+            if (fields.isNotEmpty() && !rawMode) {
+                item {
+                    FormSection("Configuration") {
+                        fields.forEach { field ->
+                            val value = config.str(field.key)
+                            if (field.toggle) {
+                                SwitchRow(field.label, config.bool(field.key), { setField(field.key, it) })
+                            } else if (field.secret) {
+                                PasswordField(field.label, value, { setField(field.key, it) })
+                            } else {
+                                Field(
+                                    field.label,
+                                    value,
+                                    {
+                                        if (field.numeric) {
+                                            // Keep "-" while typing a negative value (Pushover priority can be negative).
+                                            val cleaned = it.filter { ch -> ch.isDigit() || ch == '-' }
+                                            val parsed = cleaned.toIntOrNull()
+                                            if (cleaned.isBlank() || cleaned == "-" || parsed != null) {
+                                                setField(field.key, parsed ?: cleaned)
+                                            }
+                                        } else {
+                                            setField(field.key, it)
+                                        }
+                                    },
+                                    singleLine = !field.multiline,
+                                    keyboardType = if (field.numeric) KeyboardType.Number else KeyboardType.Text,
+                                )
                             }
                         }
-                    },
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (busy) "Saving…" else "Save") }
+                        OutlinedButton(onClick = { editRawJson() }) { Text("Edit raw JSON") }
+                    }
+                }
             }
-        }
-        if (fields.isEmpty() && !rawMode) {
-            item { InfoBanner("This provider uses the raw JSON editor.", Modifier.fillMaxWidth(), KumaColors.Pending) }
+            if (rawMode) {
+                item {
+                    FormSection("Raw JSON") {
+                        if (fields.isNotEmpty()) {
+                            OutlinedButton(onClick = { useGuidedFields() }) { Text("Use guided fields") }
+                        }
+                        Text(
+                            "All provider fields are supported here. Use the exact field names accepted by the server.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Field(
+                            "Configuration", rawText, { rawText = it },
+                            singleLine = false,
+                            minLines = 8,
+                            maxLines = 18,
+                        )
+                    }
+                }
+            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (testResult.isNotBlank()) {
+                        InfoBanner(
+                            testResult,
+                            modifier = Modifier.fillMaxWidth(),
+                            tone = if (testOk) KumaColors.Up else KumaColors.Down,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = { sendTest() },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            if (testing) {
+                                CircularProgressIndicator(Modifier.height(16.dp).width(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(if (testing) "Testing…" else "Send test")
+                        }
+                        Button(
+                            enabled = name.isNotBlank() && !busy,
+                            onClick = { save() },
+                            modifier = Modifier.weight(1f),
+                        ) { Text(if (saving) "Saving…" else "Save") }
+                    }
+                    if (fields.isEmpty() && !rawMode) {
+                        InfoBanner(
+                            "This provider uses the raw JSON editor.",
+                            Modifier.fillMaxWidth(),
+                            KumaColors.Pending,
+                        )
+                    }
+                }
+            }
         }
     }
 }

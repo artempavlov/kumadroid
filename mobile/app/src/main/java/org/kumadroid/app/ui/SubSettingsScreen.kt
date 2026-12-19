@@ -1,5 +1,6 @@
 package org.kumadroid.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,7 +14,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Api
@@ -41,12 +44,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.kumadroid.app.data.KumaRepository
+import org.kumadroid.app.data.KumaStatus
 import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.str
@@ -107,21 +112,20 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(key.str("name", "API key #$id"), style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            buildString {
-                                append(
-                                    when {
-                                        expired -> "Expired"
-                                        active -> "Active"
-                                        else -> "Disabled"
-                                    },
-                                )
-                                val expires = key.str("expires")
-                                if (expires.isNotBlank()) append(" · expires $expires")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            when {
+                                expired -> StatusPill(KumaStatus.DOWN, "Expired")
+                                active -> StatusPill(KumaStatus.UP, "Active")
+                                else -> StatusPill(-1, "Disabled")
+                            }
+                            val expires = key.str("expires")
+                            if (expires.isNotBlank()) {
+                                Text("Expires $expires", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else {
+                                Text("No expiry", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                     }
                     Switch(
                         checked = active,
@@ -204,14 +208,24 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
             title = { Text("Copy your API key") },
             text = {
                 Column {
-                    Text("This value is shown only once.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("This value is shown only once and cannot be recovered later.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
-                    Text(value, style = MaterialTheme.typography.bodySmall)
+                    SelectionContainer {
+                        Text(
+                            value,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(10.dp),
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     clipboard.setText(AnnotatedString(value))
+                    repository.notify("API key copied to clipboard.")
                     clearKey = null
                 }) { Text("Copy and close") }
             },
@@ -247,7 +261,8 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf("") }
-    var toast by remember { mutableStateOf("") }
+    var testingId by remember { mutableStateOf<Long?>(null) }
+    var testResults by remember { mutableStateOf<Map<Long, Pair<Boolean, String>>>(emptyMap()) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
         item {
@@ -256,7 +271,6 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
             })
         }
         if (error.isNotBlank()) item { InfoBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down) }
-        if (toast.isNotBlank()) item { InfoBanner(toast, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Up) }
         if (hosts.isEmpty()) {
             item {
                 EmptyState(
@@ -269,6 +283,9 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
             }
         }
         items(hosts, key = { it.long("id") }) { host ->
+            val hostId = host.long("id")
+            val result = testResults[hostId]
+            val testing = testingId == hostId
             KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -279,18 +296,32 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     IconButton(onClick = { editing = host }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
                     IconButton(onClick = { deleting = host }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallActionButton("Test", onClick = {
-                        scope.launch {
-                            toast = ""
-                            error = ""
-                            try {
-                                toast = repository.testDockerHost(host)
-                            } catch (e: Exception) {
-                                error = e.message ?: "Connection failed"
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (testing) {
+                        CircularProgressIndicator(Modifier.width(16.dp).height(16.dp), strokeWidth = 2.dp)
+                    }
+                    SmallActionButton(
+                        text = if (testing) "Testing…" else "Test connection",
+                        enabled = testingId == null,
+                        onClick = {
+                            testingId = hostId
+                            testResults = testResults - hostId
+                            scope.launch {
+                                try {
+                                    val ok = repository.testDockerHost(host)
+                                    testResults = testResults + (hostId to (true to ok))
+                                } catch (e: Exception) {
+                                    testResults = testResults + (hostId to (false to (e.message ?: "Connection failed")))
+                                } finally {
+                                    testingId = null
+                                }
                             }
-                        }
-                    })
+                        },
+                    )
+                }
+                result?.let { (ok, text) ->
+                    Spacer(Modifier.height(8.dp))
+                    InfoBanner(text, Modifier.fillMaxWidth(), if (ok) KumaColors.Up else KumaColors.Down)
                 }
             }
         }
@@ -516,7 +547,8 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf("") }
-    var toast by remember { mutableStateOf("") }
+    var testingId by remember { mutableStateOf<Long?>(null) }
+    var testResults by remember { mutableStateOf<Map<Long, Pair<Boolean, String>>>(emptyMap()) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
         item {
@@ -525,7 +557,6 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
             })
         }
         if (error.isNotBlank()) item { InfoBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down) }
-        if (toast.isNotBlank()) item { InfoBanner(toast, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Up) }
         if (browsers.isEmpty()) {
             item {
                 EmptyState(
@@ -538,6 +569,9 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
             }
         }
         items(browsers, key = { it.long("id") }) { browser ->
+            val browserId = browser.long("id")
+            val result = testResults[browserId]
+            val testing = testingId == browserId
             KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -547,17 +581,33 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                     IconButton(onClick = { editing = browser }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
                     IconButton(onClick = { deleting = browser }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
                 }
-                SmallActionButton("Test", onClick = {
-                    scope.launch {
-                        toast = ""
-                        error = ""
-                        try {
-                            toast = repository.testRemoteBrowser(browser)
-                        } catch (e: Exception) {
-                            error = e.message ?: "Connection failed"
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (testing) {
+                        CircularProgressIndicator(Modifier.width(16.dp).height(16.dp), strokeWidth = 2.dp)
                     }
-                })
+                    SmallActionButton(
+                        text = if (testing) "Testing…" else "Test connection",
+                        enabled = testingId == null,
+                        onClick = {
+                            testingId = browserId
+                            testResults = testResults - browserId
+                            scope.launch {
+                                try {
+                                    val ok = repository.testRemoteBrowser(browser)
+                                    testResults = testResults + (browserId to (true to ok))
+                                } catch (e: Exception) {
+                                    testResults = testResults + (browserId to (false to (e.message ?: "Connection failed")))
+                                } finally {
+                                    testingId = null
+                                }
+                            }
+                        },
+                    )
+                }
+                result?.let { (ok, text) ->
+                    Spacer(Modifier.height(8.dp))
+                    InfoBanner(text, Modifier.fillMaxWidth(), if (ok) KumaColors.Up else KumaColors.Down)
+                }
             }
         }
     }

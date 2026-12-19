@@ -6,10 +6,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -32,7 +35,7 @@ import org.kumadroid.app.data.KumaRepository
 import org.kumadroid.app.data.bool
 
 @Composable
-fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit) {
+fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGeneralSettings: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val installed by repository.cloudflaredInstalled.collectAsStateWithLifecycle()
     val running by repository.cloudflaredRunning.collectAsStateWithLifecycle()
@@ -75,6 +78,7 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit) {
         scope.launch {
             try {
                 repository.startCloudflared(token.trim())
+                repository.notify("Cloudflare Tunnel started.")
             } catch (e: Exception) {
                 error = e.message ?: "Could not start cloudflared"
             } finally {
@@ -89,6 +93,7 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit) {
         scope.launch {
             try {
                 repository.stopCloudflared(secret)
+                repository.notify("Cloudflare Tunnel stopped.")
             } catch (e: Exception) {
                 error = e.message ?: "Could not stop cloudflared"
             } finally {
@@ -134,7 +139,18 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit) {
                         onClick = { if (running) askPassword = true else start() },
                         enabled = !busy && (running || token.isNotBlank()),
                     ) {
-                        Text(if (running) "Stop cloudflared" else "Start cloudflared")
+                        if (busy) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            when {
+                                busy && running -> "Stopping…"
+                                busy -> "Starting…"
+                                running -> "Stop cloudflared"
+                                else -> "Start cloudflared"
+                            },
+                        )
                     }
                     if (savedToken.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
@@ -146,6 +162,7 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     try {
                                         repository.removeCloudflaredToken()
                                         if (token == savedToken) token = ""
+                                        repository.notify("Saved tunnel token removed.")
                                     } catch (e: Exception) {
                                         error = e.message ?: "Could not remove token"
                                     } finally {
@@ -174,6 +191,10 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (onOpenGeneralSettings != null) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = onOpenGeneralSettings) { Text("Open General settings") }
+                }
             }
         }
     }
@@ -236,10 +257,20 @@ private fun AlertInputDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text(confirmLabel) }
+            Button(
+                onClick = onConfirm,
+                colors = if (confirmLabel.equals("Stop", ignoreCase = true)) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    )
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
+            ) { Text(confirmLabel) }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancel") }
         },
     )
 }

@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -74,6 +76,15 @@ fun ServerScreen(repository: KumaRepository, onConnected: () -> Unit) {
             placeholder = "https://kuma.example.com",
             keyboardType = KeyboardType.Uri,
             supporting = "Include http:// or https:// and the port if needed.",
+            enabled = status != ConnectionStatus.Connecting,
+            onDone = {
+                if (url.isBlank()) {
+                    error = "Enter the address of your Uptime Kuma server."
+                } else {
+                    error = ""
+                    repository.connectServer(url, insecure)
+                }
+            },
         )
         Spacer(Modifier.height(12.dp))
         KumaCard {
@@ -98,9 +109,11 @@ fun ServerScreen(repository: KumaRepository, onConnected: () -> Unit) {
                 if (url.isBlank()) {
                     error = "Enter the address of your Uptime Kuma server."
                 } else {
+                    error = ""
                     repository.connectServer(url, insecure)
                 }
             },
+            enabled = status != ConnectionStatus.Connecting,
             modifier = Modifier.fillMaxWidth().height(52.dp),
             shape = RoundedCornerShape(14.dp),
         ) {
@@ -122,7 +135,8 @@ fun ServerScreen(repository: KumaRepository, onConnected: () -> Unit) {
 
 @Composable
 fun ConnectingScreen(repository: KumaRepository, message: String, onEditServer: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val status by repository.status.collectAsStateWithLifecycle()
+    val failed = status == ConnectionStatus.Error
     Column(
         Modifier.fillMaxSize().padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -130,21 +144,44 @@ fun ConnectingScreen(repository: KumaRepository, message: String, onEditServer: 
     ) {
         BrandMark(84)
         Spacer(Modifier.height(24.dp))
-        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+        if (failed) {
+            Icon(Icons.Default.CloudOff, contentDescription = null, tint = KumaColors.Down)
+        } else {
+            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+        }
         Spacer(Modifier.height(16.dp))
-        Text("Connecting", style = MaterialTheme.typography.titleLarge)
+        Text(if (failed) "Connection failed" else "Connecting", style = MaterialTheme.typography.titleLarge)
         Text(
             message.ifBlank { repository.serverUrl },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 4.dp),
+            modifier = Modifier.padding(top = 6.dp),
         )
-        Spacer(Modifier.height(18.dp))
-        TextButton(onClick = { repository.connectServer(repository.serverUrl, repository.allowInsecureTls) }) {
-            Text("Retry")
+        if (failed) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                repository.serverUrl,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
         }
-        TextButton(onClick = onEditServer) { Text("Change server") }
+        Spacer(Modifier.height(18.dp))
+        if (failed) {
+            Button(
+                onClick = { repository.connectServer(repository.serverUrl, repository.allowInsecureTls) },
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text("Retry")
+            }
+            TextButton(onClick = onEditServer) { Text("Change server") }
+        } else {
+            TextButton(onClick = { repository.connectServer(repository.serverUrl, repository.allowInsecureTls) }) {
+                Text("Retry now")
+            }
+            TextButton(onClick = onEditServer) { Text("Change server") }
+        }
     }
 }
 
@@ -159,6 +196,33 @@ fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
     val scope = rememberCoroutineScope()
     val status by repository.status.collectAsStateWithLifecycle()
     val statusMessage by repository.statusMessage.collectAsStateWithLifecycle()
+
+    fun submit() {
+        if (loading) return
+        if (username.isBlank() || password.isBlank()) {
+            error = "Enter your username and password."
+            return
+        }
+        if (needsTotp && totp.isBlank()) {
+            error = "Enter your two-factor code."
+            return
+        }
+        loading = true
+        error = ""
+        scope.launch {
+            try {
+                val ok = repository.login(username, password, totp.takeIf { needsTotp })
+                if (!ok) {
+                    needsTotp = true
+                    error = "Two-factor authentication is enabled for this account."
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "Login failed"
+            } finally {
+                loading = false
+            }
+        }
+    }
 
     Column(
         Modifier
@@ -180,11 +244,15 @@ fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
                 value = username,
                 onValueChange = { username = it; error = "" },
                 keyboardType = KeyboardType.Text,
+                enabled = !loading,
+                onDone = { submit() },
             )
             PasswordField(
                 label = "Password",
                 value = password,
                 onValueChange = { password = it; error = "" },
+                enabled = !loading,
+                onDone = { submit() },
             )
             if (needsTotp) {
                 Field(
@@ -194,6 +262,8 @@ fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
                     placeholder = "123456",
                     keyboardType = KeyboardType.Number,
                     supporting = "Enter the 6-digit code from your authenticator app, or a backup code.",
+                    enabled = !loading,
+                    onDone = { submit() },
                 )
             }
             if (error.isNotBlank()) {
@@ -201,31 +271,7 @@ fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
             }
             Spacer(Modifier.height(4.dp))
             Button(
-                onClick = {
-                    if (username.isBlank() || password.isBlank()) {
-                        error = "Enter your username and password."
-                        return@Button
-                    }
-                    if (needsTotp && totp.isBlank()) {
-                        error = "Enter your two-factor code."
-                        return@Button
-                    }
-                    loading = true
-                    error = ""
-                    scope.launch {
-                        try {
-                            val ok = repository.login(username, password, totp.takeIf { needsTotp })
-                            if (!ok) {
-                                needsTotp = true
-                                error = "Two-factor authentication is enabled for this account."
-                            }
-                        } catch (e: Exception) {
-                            error = e.message ?: "Login failed"
-                        } finally {
-                            loading = false
-                        }
-                    }
-                },
+                onClick = { submit() },
                 enabled = !loading,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(14.dp),
@@ -260,6 +306,28 @@ fun SetupScreen(repository: KumaRepository, onEditServer: () -> Unit) {
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
+    fun submit() {
+        if (loading) return
+        when {
+            username.isBlank() || password.isBlank() -> error = "Username and password are required."
+            password != confirm -> error = "Passwords do not match."
+            password.length < 6 -> error = "Use a password with at least 6 characters."
+            else -> {
+                loading = true
+                error = ""
+                scope.launch {
+                    try {
+                        repository.setup(username, password)
+                    } catch (e: Exception) {
+                        error = e.message ?: "Setup failed"
+                    } finally {
+                        loading = false
+                    }
+                }
+            }
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -274,32 +342,36 @@ fun SetupScreen(repository: KumaRepository, onEditServer: () -> Unit) {
         )
         Spacer(Modifier.height(10.dp))
         KumaCard {
-            Field("Username", username, { username = it; error = "" })
-            PasswordField("Password", password, { password = it; error = "" })
-            PasswordField("Confirm password", confirm, { confirm = it; error = "" })
+            Field(
+                "Username",
+                username,
+                { username = it; error = "" },
+                enabled = !loading,
+                onDone = { submit() },
+            )
+            PasswordField(
+                "Password",
+                password,
+                { password = it; error = "" },
+                supporting = "At least 6 characters.",
+                enabled = !loading,
+                isError = password.isNotEmpty() && password.length < 6,
+                onDone = { submit() },
+            )
+            PasswordField(
+                "Confirm password",
+                confirm,
+                { confirm = it; error = "" },
+                enabled = !loading,
+                isError = confirm.isNotEmpty() && confirm != password,
+                supporting = if (confirm.isNotEmpty() && confirm != password) "Passwords do not match." else null,
+                onDone = { submit() },
+            )
             if (error.isNotBlank()) {
                 Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             Button(
-                onClick = {
-                    when {
-                        username.isBlank() || password.isBlank() -> error = "Username and password are required."
-                        password != confirm -> error = "Passwords do not match."
-                        password.length < 6 -> error = "Use a password with at least 6 characters."
-                        else -> {
-                            loading = true
-                            scope.launch {
-                                try {
-                                    repository.setup(username, password)
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Setup failed"
-                                } finally {
-                                    loading = false
-                                }
-                            }
-                        }
-                    }
-                },
+                onClick = { submit() },
                 enabled = !loading,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(14.dp),
