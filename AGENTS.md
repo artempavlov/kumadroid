@@ -46,6 +46,9 @@ absolute paths into project configuration.
   there, not in screens.
 - Monitor edits must keep working on a deep copy and send the complete JSON object back.
   `MonitorCatalog.draft()` preserves unknown fields; do not replace it with a narrow DTO.
+- Uptime Kuma 2.5.5 `editMonitor` ignores the `active` flag. When editing an existing monitor,
+  apply an active-state change with the dedicated `pauseMonitor`/`resumeMonitor` events after
+  the edit succeeds.
 - Add new monitor types to `MonitorCatalog.types`, `label()`, capability helpers, defaults,
   edit-screen fields, and validation together.
 - The server may return SQLite booleans as `1`/`0` or strings. Use the tolerant helpers in

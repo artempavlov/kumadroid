@@ -383,8 +383,15 @@ fun MonitorEditScreen(
                 val id = if (targetId == null) {
                     repository.addMonitor(payload).also { createdMonitorId = it }
                 } else {
+                    // Uptime Kuma's editMonitor ignores the `active` flag. Apply it
+                    // through the dedicated pause/resume events after the edit succeeds.
+                    val wasActive = repository.monitors.value.firstOrNull { it.id == targetId }?.active
                     payload.put("id", targetId)
                     repository.editMonitor(payload)
+                    val shouldBeActive = payload.bool("active", true)
+                    if (wasActive != shouldBeActive) {
+                        if (shouldBeActive) repository.resumeMonitor(targetId) else repository.pauseMonitor(targetId)
+                    }
                     targetId
                 }
                 val newTags = selectedTagIds.mapNotNull { tagId ->
