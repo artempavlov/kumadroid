@@ -62,7 +62,7 @@ fun SettingsScreen(
     val server by repository.serverInfo.collectAsStateWithLifecycle()
     val status by repository.status.collectAsStateWithLifecycle()
     val username by repository.username.collectAsStateWithLifecycle()
-    val baseUrl = repository.serverUrl
+    val baseUrl by repository.serverUrlFlow.collectAsStateWithLifecycle()
     var logoutConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {

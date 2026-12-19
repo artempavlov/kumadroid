@@ -123,6 +123,7 @@ fun StatusPageEditScreen(
     var domains by remember { mutableStateOf("") }
     var groups by remember { mutableStateOf<List<PageGroup>>(emptyList()) }
     var groupsLoaded by remember { mutableStateOf(false) }
+    var reloadKey by remember { mutableStateOf(0) }
 
     var showAddGroup by remember { mutableStateOf(false) }
     var addMonitorsTo by remember { mutableStateOf<Int?>(null) }
@@ -155,10 +156,11 @@ fun StatusPageEditScreen(
     val dirty = initialSnapshot != null && stateKey() != initialSnapshot
 
     fun attemptBack() {
-        if (dirty && !saving) showDiscard = true else onBack()
+        if (saving) return
+        if (dirty) showDiscard = true else onBack()
     }
 
-    BackHandler(enabled = dirty && !saving) { showDiscard = true }
+    BackHandler(enabled = saving || dirty) { if (!saving) showDiscard = true }
 
     val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -246,8 +248,10 @@ fun StatusPageEditScreen(
         return true
     }
 
-    LaunchedEffect(slug) {
+    LaunchedEffect(slug, reloadKey) {
         loading = true
+        groupsLoaded = false
+        error = ""
         try {
             // Always load editable config via Socket.IO `getStatusPage` so private fields
             // such as `domainNameList` (omitted from public `/api/status-page/:slug`) are preserved.
@@ -286,11 +290,16 @@ fun StatusPageEditScreen(
             return
         }
         if (!groupsLoaded) {
-            error = "Monitor groups could not be loaded. Reopen this page before saving."
+            error = "Monitor groups could not be loaded. Retry before saving."
             return
         }
+        val refreshInterval = if (autoRefresh.isBlank()) 300 else autoRefresh.trim().toIntOrNull()
+        if (refreshInterval == null || refreshInterval < 5) {
+            error = "Auto refresh interval must be a whole number of at least 5 seconds."
+            return
+        }
+        saving = true
         scope.launch {
-            saving = true
             error = ""
             try {
                 val config = JSONObject()
@@ -299,7 +308,7 @@ fun StatusPageEditScreen(
                     .put("description", description)
                     .put("logo", logo.trim())
                     .put("theme", theme)
-                    .put("autoRefreshInterval", autoRefresh.toIntOrNull() ?: 300)
+                    .put("autoRefreshInterval", refreshInterval)
                     .put("showTags", showTags)
                     .put("showPoweredBy", showPoweredBy)
                     .put("showOnlyLastHeartbeat", showOnlyLastHeartbeat)
@@ -315,12 +324,15 @@ fun StatusPageEditScreen(
                 groups.forEach { group ->
                     val refs = JSONArray()
                     group.monitors.forEach { ref ->
-                        refs.put(
-                            JSONObject()
-                                .put("id", ref.id)
-                                .put("sendUrl", ref.sendUrl)
-                                .put("url", ref.url),
-                        )
+                        val refJson = JSONObject()
+                            .put("id", ref.id)
+                            .put("sendUrl", ref.sendUrl)
+                        val monitorUrl = monitors.firstOrNull { it.id == ref.id }?.url.orEmpty()
+                        val customUrl = ref.url.trim()
+                        if (customUrl.isNotBlank() && customUrl != monitorUrl) {
+                            refJson.put("url", customUrl)
+                        }
+                        refs.put(refJson)
                     }
                     groupArray.put(
                         JSONObject()
@@ -330,7 +342,9 @@ fun StatusPageEditScreen(
                     )
                 }
                 val saved = repository.saveStatusPage(slug, config, logo.trim(), groupArray)
-                applyGroups(saved)
+                if (!applyGroups(saved)) {
+                    repository.notify("Status page saved, but the groups could not be refreshed.")
+                }
                 repository.notify("Status page saved.")
                 onBack()
             } catch (e: Exception) {
@@ -362,6 +376,19 @@ fun StatusPageEditScreen(
         }
         if (error.isNotBlank()) {
             item { InfoBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down) }
+        }
+        if (!groupsLoaded) {
+            item {
+                Button(
+                    onClick = {
+                        error = ""
+                        info = ""
+                        reloadKey++
+                    },
+                    enabled = !loading,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                ) { Text("Retry loading groups") }
+            }
         }
         if (info.isNotBlank()) {
             item { InfoBanner(info, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Up) }

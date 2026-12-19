@@ -39,6 +39,25 @@ class DashboardCountsTest {
     }
 
     @Test
+    fun `summary counts maintenance monitors separately`() {
+        val maintenance = Monitor(
+            1,
+            JSONObject()
+                .put("type", "http")
+                .put("active", 1)
+                .put("maintenance", 1),
+        )
+        val heartbeats = mapOf(1L to listOf(Beat(JSONObject().put("status", 1))))
+
+        val counts = dashboardCounts(listOf(maintenance), heartbeats)
+
+        assertEquals(0, counts.up)
+        assertEquals(0, counts.down)
+        assertEquals(0, counts.paused)
+        assertEquals(1, counts.maintenance)
+    }
+
+    @Test
     fun `summary ignores group rows and handles missing heartbeats`() {
         val group = Monitor(1, JSONObject().put("type", "group"))
         val pending = Monitor(2, JSONObject().put("type", "http").put("parent", 1))

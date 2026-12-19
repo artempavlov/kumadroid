@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,6 +47,8 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
 
     var token by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var settingsLoadError by remember { mutableStateOf("") }
+    var settingsReloadKey by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var askPassword by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
@@ -56,10 +59,18 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
         if (token.isBlank()) token = savedToken
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(settingsReloadKey) {
         if (repository.settings.value == null) {
-            runCatching { repository.loadSettings() }
+            settingsLoadError = ""
+            try {
+                repository.loadSettings()
+            } catch (e: Exception) {
+                settingsLoadError = e.message ?: "Could not load server settings"
+            }
         }
+    }
+
+    LaunchedEffect(Unit) {
         try {
             repository.joinCloudflared()
         } catch (e: Exception) {
@@ -136,7 +147,14 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
                     )
                     Spacer(Modifier.height(12.dp))
                     Button(
-                        onClick = { if (running) askPassword = true else start() },
+                        onClick = {
+                            if (running) {
+                                if (repository.settings.value == null) settingsReloadKey++
+                                askPassword = true
+                            } else {
+                                start()
+                            }
+                        },
                         enabled = !busy && (running || token.isNotBlank()),
                     ) {
                         if (busy) {
@@ -182,6 +200,15 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
         }
         if (serverError.isNotBlank()) {
             InfoBanner(serverError, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down)
+        }
+        if (settingsLoadError.isNotBlank()) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                InfoBanner(settingsLoadError, Modifier.fillMaxWidth(), KumaColors.Down)
+                OutlinedButton(
+                    onClick = { settingsReloadKey++ },
+                    modifier = Modifier.padding(top = 6.dp),
+                ) { Text("Retry settings") }
+            }
         }
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             KumaCard {

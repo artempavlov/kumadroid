@@ -1,5 +1,6 @@
 package org.kumadroid.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -404,8 +405,15 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
 @Composable
 fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val draftError = remember(draft) {
+        if (draft == null) null else runCatching { JSONObject(draft) }.exceptionOrNull()?.let {
+            "Could not read notification draft: ${it.message ?: "invalid JSON"}"
+        }
+    }
+    val invalidDraft = draft != null && draftError != null
     val initial = remember(draft) {
-        draft?.let { runCatching { JSONObject(it) }.getOrNull() } ?: emptyNotification()
+        if (invalidDraft) emptyNotification()
+        else draft?.let { runCatching { JSONObject(it) }.getOrNull() } ?: emptyNotification()
     }
     var config by remember(draft) { mutableStateOf(initial) }
     var type by remember(draft) { mutableStateOf(initial.str("type", "telegram")) }
@@ -415,7 +423,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
     var applyExisting by remember(draft) { mutableStateOf(initial.bool("applyExisting")) }
     var rawMode by remember(draft) { mutableStateOf(notificationFields[initial.str("type")].isNullOrEmpty()) }
     var rawText by remember(draft) { mutableStateOf(initial.toString(2)) }
-    var error by remember { mutableStateOf("") }
+    var error by remember(draft) { mutableStateOf(draftError ?: "") }
     var saving by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf("") }
@@ -462,6 +470,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
 
     fun setField(key: String, value: Any) {
         config = JSONObject(config.toString()).put(key, value)
+        testResult = ""
     }
 
     fun configOrError(): JSONObject? = try {
@@ -499,9 +508,9 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
     }
 
     fun save() {
-        if (busy || name.isBlank()) return
+        if (busy || name.isBlank() || invalidDraft) return
+        saving = true
         scope.launch {
-            saving = true
             error = ""
             try {
                 val payload = configOrError() ?: return@launch
@@ -517,9 +526,9 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
     }
 
     fun sendTest() {
-        if (busy) return
+        if (busy || invalidDraft) return
+        testing = true
         scope.launch {
-            testing = true
             error = ""
             testResult = ""
             try {
@@ -535,14 +544,16 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
         }
     }
 
+    BackHandler(enabled = busy) { /* Block leaving while saving/testing. */ }
+
     Column(Modifier.fillMaxSize()) {
         TopBar(
             if (draft == null) "New notification" else "Edit notification",
             subtitle = notificationTypeLabel(type),
-            onBack = onBack,
+            onBack = { if (!busy) onBack() },
             actions = {
                 TextButton(
-                    enabled = name.isNotBlank() && !busy,
+                    enabled = name.isNotBlank() && !busy && !invalidDraft,
                     onClick = { save() },
                 ) { Text(if (saving) "Saving…" else "Save") }
             },
@@ -563,19 +574,27 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
                         type,
                         notificationTypes.map { it to notificationTypeLabel(it) },
                         { newType ->
-                            val wasRawMode = rawMode
-                            type = newType
-                            val nextConfig = if (wasRawMode) {
+                            val nextConfig = if (rawMode) {
                                 // Preserve edits typed in raw mode when switching provider types.
-                                runCatching { JSONObject(rawText) }.getOrElse { JSONObject(config.toString()) }
+                                val parsed = runCatching { JSONObject(rawText) }.getOrNull()
+                                if (parsed == null) {
+                                    error = "Configuration is not valid JSON. Fix it before changing provider type."
+                                    null
+                                } else {
+                                    parsed
+                                }
                             } else {
                                 JSONObject(config.toString())
                             }
-                            nextConfig.put("type", newType)
-                            config = nextConfig
-                            rawMode = notificationFields[newType].isNullOrEmpty()
-                            rawText = nextConfig.toString(2)
-                            testResult = ""
+                            if (nextConfig != null) {
+                                type = newType
+                                nextConfig.put("type", newType)
+                                config = nextConfig
+                                rawMode = notificationFields[newType].isNullOrEmpty()
+                                rawText = nextConfig.toString(2)
+                                testResult = ""
+                                error = ""
+                            }
                         },
                         dialogTitle = "Notification provider",
                         searchPlaceholder = "Search providers…",
@@ -636,7 +655,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Field(
-                            "Configuration", rawText, { rawText = it },
+                            "Configuration", rawText, { rawText = it; testResult = "" },
                             singleLine = false,
                             minLines = 8,
                             maxLines = 18,
@@ -655,7 +674,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
-                            enabled = !busy,
+                            enabled = !busy && !invalidDraft,
                             onClick = { sendTest() },
                             modifier = Modifier.weight(1f),
                         ) {

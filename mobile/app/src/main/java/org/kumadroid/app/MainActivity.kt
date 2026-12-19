@@ -76,6 +76,7 @@ import org.kumadroid.app.ui.SubSettingsScreen
 import org.kumadroid.app.ui.AppearanceScreen
 import org.kumadroid.app.ui.TagsScreen
 import org.kumadroid.app.ui.IncidentsScreen
+import org.kumadroid.app.ui.stateKey
 import org.kumadroid.app.ui.tabScreens
 
 class MainActivity : ComponentActivity() {
@@ -215,7 +216,7 @@ private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar
                 }
             }
             Box(Modifier.fillMaxSize()) {
-                stateHolder.SaveableStateProvider(current.toString()) {
+                stateHolder.SaveableStateProvider(current.stateKey()) {
                 when (current) {
                     Screen.Dashboard -> DashboardScreen(
                         repository = repository,

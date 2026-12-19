@@ -84,6 +84,8 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
     var clearKey by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf("") }
+    var actingId by remember { mutableStateOf<Long?>(null) }
+    var deletingBusy by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
@@ -129,13 +131,19 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                     }
                     Switch(
                         checked = active,
-                        enabled = !expired,
+                        enabled = !expired && actingId == null,
                         onCheckedChange = { enabled ->
-                            scope.launch {
-                                try {
-                                    repository.setApiKeyActive(id, enabled)
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Could not update key"
+                            if (actingId == null) {
+                                actingId = id
+                                error = ""
+                                scope.launch {
+                                    try {
+                                        repository.setApiKeyActive(id, enabled)
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "Could not update key"
+                                    } finally {
+                                        actingId = null
+                                    }
                                 }
                             }
                         },
@@ -182,16 +190,19 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                 Button(
                     enabled = name.isNotBlank() && expiresValid && !busy,
                     onClick = {
-                        scope.launch {
+                        if (!busy) {
                             busy = true
                             dialogError = ""
-                            try {
-                                clearKey = repository.addApiKey(name.trim(), trimmedExpires)
-                                adding = false
-                            } catch (e: Exception) {
-                                dialogError = e.message ?: "Could not create key"
-                            } finally {
-                                busy = false
+                            error = ""
+                            scope.launch {
+                                try {
+                                    clearKey = repository.addApiKey(name.trim(), trimmedExpires)
+                                    adding = false
+                                } catch (e: Exception) {
+                                    dialogError = e.message ?: "Could not create key"
+                                } finally {
+                                    busy = false
+                                }
                             }
                         }
                     },
@@ -241,13 +252,18 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
             destructive = true,
             onDismiss = { deleting = null },
         ) {
-            scope.launch {
-                try {
-                    repository.deleteApiKey(key.long("id"))
-                    deleting = null
-                } catch (e: Exception) {
-                    error = e.message ?: "Could not delete key"
-                    deleting = null
+            if (!deletingBusy) {
+                deletingBusy = true
+                error = ""
+                deleting = null
+                scope.launch {
+                    try {
+                        repository.deleteApiKey(key.long("id"))
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not delete key"
+                    } finally {
+                        deletingBusy = false
+                    }
                 }
             }
         }
@@ -264,6 +280,7 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
     var error by remember { mutableStateOf("") }
     var testingId by remember { mutableStateOf<Long?>(null) }
     var testResults by remember { mutableStateOf<Map<Long, Pair<Boolean, String>>>(emptyMap()) }
+    var deletingBusy by remember { mutableStateOf(false) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
         item {
@@ -357,18 +374,21 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 Button(
                     enabled = name.isNotBlank() && daemon.isNotBlank() && !busy,
                     onClick = {
-                        scope.launch {
+                        if (!busy) {
                             busy = true
                             dialogError = ""
-                            try {
-                                val body = JSONObject().put("name", name.trim()).put("dockerType", type).put("dockerDaemon", daemon.trim())
-                                repository.saveDockerHost(body, target?.long("id"))
-                                creating = false
-                                editing = null
-                            } catch (e: Exception) {
-                                dialogError = e.message ?: "Could not save host"
-                            } finally {
-                                busy = false
+                            error = ""
+                            scope.launch {
+                                try {
+                                    val body = JSONObject().put("name", name.trim()).put("dockerType", type).put("dockerDaemon", daemon.trim())
+                                    repository.saveDockerHost(body, target?.long("id"))
+                                    creating = false
+                                    editing = null
+                                } catch (e: Exception) {
+                                    dialogError = e.message ?: "Could not save host"
+                                } finally {
+                                    busy = false
+                                }
                             }
                         }
                     },
@@ -380,13 +400,18 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
 
     deleting?.let { host ->
         ConfirmDialog("Delete Docker host?", "Monitors using this host stop working.", "Delete", destructive = true, onDismiss = { deleting = null }) {
-            scope.launch {
-                try {
-                    repository.deleteDockerHost(host.long("id"))
-                    deleting = null
-                } catch (e: Exception) {
-                    error = e.message ?: "Could not delete host"
-                    deleting = null
+            if (!deletingBusy) {
+                deletingBusy = true
+                error = ""
+                deleting = null
+                scope.launch {
+                    try {
+                        repository.deleteDockerHost(host.long("id"))
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not delete host"
+                    } finally {
+                        deletingBusy = false
+                    }
                 }
             }
         }
@@ -400,6 +425,7 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
     var editing by remember { mutableStateOf<JSONObject?>(null) }
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
+    var deletingBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
@@ -495,27 +521,30 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                 Button(
                     enabled = host.isNotBlank() && portValid && !busy,
                     onClick = {
-                        scope.launch {
+                        if (!busy) {
                             busy = true
                             dialogError = ""
-                            try {
-                                val body = JSONObject()
-                                    .put("protocol", protocol)
-                                    .put("host", host.trim())
-                                    .put("port", portNumber ?: 0)
-                                    .put("auth", auth)
-                                    .put("username", username)
-                                    .put("password", password)
-                                    .put("active", active)
-                                    .put("default", isDefault)
-                                    .put("applyExisting", applyExisting)
-                                repository.saveProxy(body, target?.long("id"))
-                                creating = false
-                                editing = null
-                            } catch (e: Exception) {
-                                dialogError = e.message ?: "Could not save proxy"
-                            } finally {
-                                busy = false
+                            error = ""
+                            scope.launch {
+                                try {
+                                    val body = JSONObject()
+                                        .put("protocol", protocol)
+                                        .put("host", host.trim())
+                                        .put("port", portNumber ?: 0)
+                                        .put("auth", auth)
+                                        .put("username", username)
+                                        .put("password", password)
+                                        .put("active", active)
+                                        .put("default", isDefault)
+                                        .put("applyExisting", applyExisting)
+                                    repository.saveProxy(body, target?.long("id"))
+                                    creating = false
+                                    editing = null
+                                } catch (e: Exception) {
+                                    dialogError = e.message ?: "Could not save proxy"
+                                } finally {
+                                    busy = false
+                                }
                             }
                         }
                     },
@@ -527,13 +556,18 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
 
     deleting?.let { proxy ->
         ConfirmDialog("Delete proxy?", "Monitors using this proxy stop working.", "Delete", destructive = true, onDismiss = { deleting = null }) {
-            scope.launch {
-                try {
-                    repository.deleteProxy(proxy.long("id"))
-                    deleting = null
-                } catch (e: Exception) {
-                    error = e.message ?: "Could not delete proxy"
-                    deleting = null
+            if (!deletingBusy) {
+                deletingBusy = true
+                error = ""
+                deleting = null
+                scope.launch {
+                    try {
+                        repository.deleteProxy(proxy.long("id"))
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not delete proxy"
+                    } finally {
+                        deletingBusy = false
+                    }
                 }
             }
         }
@@ -547,6 +581,7 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
     var editing by remember { mutableStateOf<JSONObject?>(null) }
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
+    var deletingBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var testingId by remember { mutableStateOf<Long?>(null) }
     var testResults by remember { mutableStateOf<Map<Long, Pair<Boolean, String>>>(emptyMap()) }
@@ -645,17 +680,20 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                 Button(
                     enabled = name.isNotBlank() && urlValid && !busy,
                     onClick = {
-                        scope.launch {
+                        if (!busy) {
                             busy = true
                             dialogError = ""
-                            try {
-                                repository.saveRemoteBrowser(JSONObject().put("name", name.trim()).put("url", trimmedUrl), target?.long("id"))
-                                creating = false
-                                editing = null
-                            } catch (e: Exception) {
-                                dialogError = e.message ?: "Could not save browser"
-                            } finally {
-                                busy = false
+                            error = ""
+                            scope.launch {
+                                try {
+                                    repository.saveRemoteBrowser(JSONObject().put("name", name.trim()).put("url", trimmedUrl), target?.long("id"))
+                                    creating = false
+                                    editing = null
+                                } catch (e: Exception) {
+                                    dialogError = e.message ?: "Could not save browser"
+                                } finally {
+                                    busy = false
+                                }
                             }
                         }
                     },
@@ -667,13 +705,18 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
 
     deleting?.let { browser ->
         ConfirmDialog("Delete remote browser?", "Real-browser monitors using it fall back to the default.", "Delete", destructive = true, onDismiss = { deleting = null }) {
-            scope.launch {
-                try {
-                    repository.deleteRemoteBrowser(browser.long("id"))
-                    deleting = null
-                } catch (e: Exception) {
-                    error = e.message ?: "Could not delete browser"
-                    deleting = null
+            if (!deletingBusy) {
+                deletingBusy = true
+                error = ""
+                deleting = null
+                scope.launch {
+                    try {
+                        repository.deleteRemoteBrowser(browser.long("id"))
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not delete browser"
+                    } finally {
+                        deletingBusy = false
+                    }
                 }
             }
         }

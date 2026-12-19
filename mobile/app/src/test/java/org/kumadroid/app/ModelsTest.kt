@@ -84,6 +84,15 @@ class ModelsTest {
         val dockerLocal = Monitor(6, JSONObject().put("type", "docker").put("docker_container", "nginx"))
         assertEquals("nginx", dockerLocal.displayTarget())
 
+        val dockerRemote = Monitor(
+            60,
+            JSONObject()
+                .put("type", "docker")
+                .put("docker_container", "nginx")
+                .put("docker_host", "docker.local"),
+        )
+        assertEquals("nginx @ docker.local", dockerRemote.displayTarget())
+
         val postgres = Monitor(
             7,
             JSONObject()
@@ -97,6 +106,18 @@ class ModelsTest {
         assertNull(zeroParent.parent)
         val blankParent = Monitor(9, JSONObject().put("type", "http").put("parent", ""))
         assertNull(blankParent.parent)
+    }
+
+    @Test
+    fun `monitor parentInactive reflects server forceInactive`() {
+        val parentPaused = Monitor(
+            1,
+            JSONObject().put("type", "http").put("active", 0).put("forceInactive", true),
+        )
+        val active = Monitor(2, JSONObject().put("type", "http").put("active", 1))
+
+        assertTrue(parentPaused.parentInactive)
+        assertFalse(active.parentInactive)
     }
 
     @Test

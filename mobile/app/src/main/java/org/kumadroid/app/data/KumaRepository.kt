@@ -38,6 +38,9 @@ class KumaRepository(private val context: Context) {
     var serverUrl: String = prefs.getString("baseUrl", "") ?: ""
         private set
 
+    /** Observable mirror of [serverUrl] for screens such as Settings and About. */
+    val serverUrlFlow = MutableStateFlow(serverUrl)
+
     @Volatile
     var allowInsecureTls: Boolean = prefs.getBoolean("allowInsecure", false)
         private set
@@ -130,9 +133,10 @@ class KumaRepository(private val context: Context) {
 
     fun configureServer(url: String, insecure: Boolean) {
         val normalized = normalizeUrl(url)
-        // A token belongs to one server. Never send the stored session to a
-        // different host after the user edits the server address.
-        if (serverUrl.isNotBlank() && normalized != serverUrl) {
+        // A token and cached state belong to one server. Never send the stored
+        // session to a different host after the user edits the server address,
+        // even if the old address was blank in prefs while a token was present.
+        if (normalized != serverUrl) {
             token = null
             prefs.edit().remove("token").remove("username").apply()
             username.value = ""
@@ -141,6 +145,7 @@ class KumaRepository(private val context: Context) {
         }
         val tlsChanged = allowInsecureTls != insecure
         serverUrl = normalized
+        serverUrlFlow.value = normalized
         allowInsecureTls = insecure
         prefs.edit().putString("baseUrl", serverUrl).putBoolean("allowInsecure", insecure).apply()
         if (tlsChanged) resetHttpClient()
@@ -510,8 +515,7 @@ class KumaRepository(private val context: Context) {
             }
         } catch (e: Exception) {
             if (manualDisconnect || token != value) return
-            status.value = ConnectionStatus.Error
-            statusMessage.value = e.message ?: "Login failed"
+            handleDisconnect(e.message ?: "Login failed")
         }
     }
 
@@ -547,18 +551,21 @@ class KumaRepository(private val context: Context) {
     suspend fun logout() {
         manualDisconnect = true
         reconnectJob?.cancel()
-        runCatching { socket.request("logout") }
+        // The upstream handler acknowledges immediately. Keep a short guard so
+        // a changed/older server cannot hold the logout UI forever.
+        runCatching { withTimeoutOrNull(5_000) { socket.request("logout") } }
         token = null
         prefs.edit().remove("token").apply()
-        loggedIn.value = false
-        socket.disconnect()
         clearServerState()
         status.value = ConnectionStatus.LoggedOut
         statusMessage.value = "Signed out"
-        delay(150)
-        manualDisconnect = false
         reconnectAttempts = 0
-        openSocket()
+        manualDisconnect = false
+        // Keep the socket open when possible so signing back in works right
+        // away. If it dropped during logout, reconnect while loggedIn is still
+        // true; only then hand control back to the auth screens.
+        if (!socket.isConnected()) openSocket()
+        loggedIn.value = false
     }
 
     suspend fun refreshAll() {
@@ -705,7 +712,12 @@ class KumaRepository(private val context: Context) {
         for ((id, oldRows) in oldById) {
             val new = newById[id]
             if (new == null) {
-                oldRows.forEach { old -> deleteMonitorTag(id, monitorId, old.value) }
+                // A corrupt client snapshot may contain duplicate rows for one
+                // tag. Delete each distinct value once instead of replaying a
+                // duplicate delete request that the server rejects.
+                oldRows.map { it.value }.distinct().forEach { value ->
+                    deleteMonitorTag(id, monitorId, value)
+                }
             } else if (oldRows.none { it.value == new.value }) {
                 editMonitorTag(id, monitorId, new.value)
             }
@@ -762,7 +774,14 @@ class KumaRepository(private val context: Context) {
         val ack = socket.requestObject("addStatusPage", title, slug)
         ensureOk(ack)
         val createdSlug = ack.str("slug", slug.lowercase())
-        runCatching { upsertStatusPage(createdSlug) }
+        runCatching { upsertStatusPage(createdSlug) }.onFailure {
+            statusPages.update { current ->
+                val filtered = current.filterNot { it.slug.equals(createdSlug, ignoreCase = true) }
+                (filtered + StatusPage(0, JSONObject().put("slug", createdSlug).put("title", title)))
+                    .sortedBy { it.title.lowercase() }
+            }
+            notify("Status page created, but the list could not be refreshed.")
+        }
         return createdSlug
     }
 
@@ -803,7 +822,19 @@ class KumaRepository(private val context: Context) {
         // Saving a page does not push a new statusPageList; update the entry directly
         // so both normal auth and disableAuth sessions reflect title/slug changes immediately.
         val nextSlug = config.str("slug", slug)
-        runCatching { upsertStatusPage(nextSlug, previousSlug = slug) }
+        runCatching { upsertStatusPage(nextSlug, previousSlug = slug) }.onFailure {
+            val id = config.long("id")
+            statusPages.update { current ->
+                val filtered = current.filterNot {
+                    (id > 0 && it.id == id) ||
+                        it.slug.equals(slug, ignoreCase = true) ||
+                        it.slug.equals(nextSlug, ignoreCase = true)
+                }
+                (filtered + StatusPage(id, JSONObject(config.toString())))
+                    .sortedBy { it.title.lowercase() }
+            }
+            notify("Status page saved, but the list could not be refreshed.")
+        }
         return ack.optJSONArray("publicGroupList") ?: JSONArray()
     }
 

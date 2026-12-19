@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -150,7 +151,7 @@ fun MonitorEditScreen(
     var saving by remember { mutableStateOf(false) }
     var selectedTagIds by remember { mutableStateOf<List<Long>>(emptyList()) }
     var oldTags by remember { mutableStateOf<List<MonitorTag>>(emptyList()) }
-    var createdMonitorId by remember { mutableStateOf<Long?>(null) }
+    var createdMonitorId by rememberSaveable { mutableStateOf<Long?>(null) }
     var gameOptions by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var pm2Options by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var initialSnapshot by remember { mutableStateOf<String?>(null) }
@@ -438,6 +439,7 @@ fun MonitorEditScreen(
 
         scope.launch {
             saving = true
+            var savedId: Long? = null
             try {
                 // Reuse the ID returned by an earlier add if tag syncing failed
                 // and the user retries, so we do not create duplicate monitors.
@@ -447,15 +449,24 @@ fun MonitorEditScreen(
                 } else {
                     // Uptime Kuma's editMonitor ignores the `active` flag. Apply it
                     // through the dedicated pause/resume events after the edit succeeds.
-                    val wasActive = repository.monitors.value.firstOrNull { it.id == targetId }?.active
+                    val original = repository.monitors.value.firstOrNull { it.id == targetId }
+                    val wasActive = original?.active
+                    val targetParentId = (payload.opt("parent") as? Number)?.toLong()
+                    // When the parent did not change and is still paused, the
+                    // server's `active` value is effective and tells us nothing
+                    // about this monitor's own switch. Leave that switch alone.
+                    val parentUnchangedAndInactive =
+                        original?.parentInactive == true && original.parent == targetParentId
                     payload.put("id", targetId)
                     repository.editMonitor(payload)
                     val shouldBeActive = payload.bool("active", true)
-                    if (wasActive != shouldBeActive) {
+                    if (!parentUnchangedAndInactive &&
+                        (wasActive != shouldBeActive || original?.parentInactive == true)
+                    ) {
                         if (shouldBeActive) {
-                            val parentRaw = payload.opt("parent")
-                            val parentId = (parentRaw as? Number)?.toLong()
-                            val parent = parentId?.let { pid -> repository.monitors.value.firstOrNull { it.id == pid } }
+                            val parent = targetParentId?.let { pid ->
+                                repository.monitors.value.firstOrNull { it.id == pid }
+                            }
                             if (parent != null && parent.type == "group" && !parent.active) {
                                 repository.notify("Monitor saved. Resume its parent group to activate it.")
                             } else {
@@ -467,6 +478,7 @@ fun MonitorEditScreen(
                     }
                     targetId
                 }
+                savedId = id
                 val newTags = selectedTagIds.mapNotNull { tagId ->
                     val existingTag = oldTags.firstOrNull { it.id == tagId }
                     val catalogTag = tags.firstOrNull { it.id == tagId }
@@ -487,17 +499,26 @@ fun MonitorEditScreen(
                 // tag must be added even though its value comes from the source.
                 val tagBase = if (cloneFromId != null) emptyList() else oldTags
                 repository.syncMonitorTags(id, tagBase, newTags)
-                repository.refreshAll()
-                onSaved(id)
             } catch (e: Exception) {
                 saveError = e.message ?: "Could not save monitor"
+                return@launch
             } finally {
                 saving = false
             }
+            val id = savedId ?: return@launch
+            // The monitor is already saved. A refresh failure must not keep the
+            // user on this screen where a retry could repeat the whole save.
+            runCatching { repository.refreshAll() }
+                .onFailure { repository.notify("Monitor saved, but the list could not be refreshed.") }
+            onSaved(id)
         }
     }
 
     val type = current.text("type", "http")
+    val parentIdValue = current.text("parent").trim().toLongOrNull()
+    val selectedParent = parentIdValue?.let { id -> monitors.firstOrNull { it.id == id } }
+    val parentPaused = selectedParent?.let { it.type == "group" && !it.active }
+        ?: current.bool("forceInactive")
     val formRevision = current.revision
     val initialTagIds = remember(oldTags) { oldTags.map { it.id }.toSet() }
     val dirty = initialSnapshot != null && (
@@ -729,7 +750,17 @@ fun MonitorEditScreen(
                         { current.set("manual_status", it.toIntOrNull() ?: 1) },
                     )
                 }
-                SwitchRow("Active", current.bool("active", true), { current.set("active", it) })
+                SwitchRow(
+                    "Active",
+                    current.bool("active", true),
+                    { current.set("active", it) },
+                    subtitle = if (parentPaused) {
+                        "The parent group is paused. Resume it before changing this monitor."
+                    } else {
+                        null
+                    },
+                    enabled = !parentPaused,
+                )
             }
         }
 

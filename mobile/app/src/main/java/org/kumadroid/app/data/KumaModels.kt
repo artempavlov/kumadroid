@@ -61,6 +61,13 @@ data class Monitor(
     val name: String get() = json.str("name", "Monitor #$id")
     val type: String get() = json.str("type", "http")
     val active: Boolean get() = json.bool("active", true)
+
+    /**
+     * True when an ancestor group is inactive. In that case [active] is the
+     * server's effective state and does not tell us whether this monitor itself
+     * is enabled, so the UI must not offer a misleading pause/resume action.
+     */
+    val parentInactive: Boolean get() = json.bool("forceInactive", false)
     val parent: Long? get() = if (json.has("parent") && !json.isNull("parent")) {
         json.optLong("parent", 0L).takeIf { it > 0L }
     } else null
@@ -93,7 +100,7 @@ data class Monitor(
             when {
                 container.isBlank() -> ""
                 host.isBlank() -> container
-                else -> "$container @ #$host"
+                else -> "$container @ $host"
             }
         }
         "system-service", "pm2" -> json.str("system_service_name")

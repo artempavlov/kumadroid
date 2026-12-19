@@ -78,6 +78,7 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
     var confirmDelete by remember { mutableStateOf<JSONObject?>(null) }
     var nextCursor by remember { mutableStateOf<String?>(null) }
     var hasMore by remember { mutableStateOf(false) }
+    var acting by remember { mutableStateOf(false) }
 
     suspend fun load(cursor: String? = null, append: Boolean = false) {
         loading = true
@@ -142,14 +143,27 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
                 onEdit = { editing = incident; editorError = ""; showEditor = true },
                 onResolve = {
                     val id = incident.optLong("id")
+                    if (acting) return@IncidentCard
                     if (id <= 0) {
                         error = "This incident has no valid identifier."
-                    } else scope.launch {
-                        try {
-                            repository.resolveIncident(slug, id)
-                            load()
-                        } catch (e: Exception) {
-                            error = e.message ?: "Could not resolve incident"
+                    } else {
+                        acting = true
+                        scope.launch {
+                            try {
+                                try {
+                                    repository.resolveIncident(slug, id)
+                                } catch (e: Exception) {
+                                    error = e.message ?: "Could not resolve incident"
+                                    return@launch
+                                }
+                                error = ""
+                                incidents = incidents.map {
+                                    if (it.optLong("id") == id) JSONObject(it.toString()).put("active", false) else it
+                                }
+                                load()
+                            } finally {
+                                acting = false
+                            }
                         }
                     }
                 },
@@ -171,15 +185,25 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
             item {
                 TextButton(
                     onClick = {
+                        if (acting) return@TextButton
+                        acting = true
                         scope.launch {
                             try {
-                                repository.unpinIncidents(slug)
+                                try {
+                                    repository.unpinIncidents(slug)
+                                } catch (e: Exception) {
+                                    error = e.message ?: "Could not unpin incidents"
+                                    return@launch
+                                }
+                                error = ""
+                                incidents = incidents.map { JSONObject(it.toString()).put("pin", false) }
                                 load()
-                            } catch (e: Exception) {
-                                error = e.message ?: "Could not unpin incidents"
+                            } finally {
+                                acting = false
                             }
                         }
                     },
+                    enabled = !acting,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 ) { Text("Unpin all incidents") }
             }
@@ -194,17 +218,21 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
             onDismiss = { if (!savingEditor) showEditor = false },
             onSave = { payload ->
                 if (savingEditor) return@IncidentEditorDialog
+                savingEditor = true
                 scope.launch {
-                    savingEditor = true
                     editorError = ""
                     try {
                         val id = editing?.optLong("id")
-                        if (id != null && id > 0) repository.editIncident(slug, id, payload)
-                        else repository.postIncident(slug, payload)
+                        try {
+                            if (id != null && id > 0) repository.editIncident(slug, id, payload)
+                            else repository.postIncident(slug, payload)
+                        } catch (e: Exception) {
+                            editorError = e.message ?: "Could not save incident"
+                            return@launch
+                        }
                         showEditor = false
+                        error = ""
                         load()
-                    } catch (e: Exception) {
-                        editorError = e.message ?: "Could not save incident"
                     } finally {
                         savingEditor = false
                     }
@@ -220,15 +248,27 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
             destructive = true,
             onConfirm = {
                 val id = incident.optLong("id")
-                if (id <= 0) {
+                if (acting) {
+                    // ignore duplicate tap while an action is already running
+                } else if (id <= 0) {
                     error = "This incident has no valid identifier."
-                } else scope.launch {
-                    try {
-                        repository.deleteIncident(slug, id)
-                        confirmDelete = null
-                        load()
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not delete incident"
+                } else {
+                    acting = true
+                    scope.launch {
+                        try {
+                            try {
+                                repository.deleteIncident(slug, id)
+                            } catch (e: Exception) {
+                                error = e.message ?: "Could not delete incident"
+                                return@launch
+                            }
+                            confirmDelete = null
+                            error = ""
+                            incidents = incidents.filterNot { it.optLong("id") == id }
+                            load()
+                        } finally {
+                            acting = false
+                        }
                     }
                 }
             },

@@ -70,6 +70,7 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val statusPages by repository.statusPages.collectAsStateWithLifecycle()
     var settings by remember { mutableStateOf<JSONObject?>(null) }
     var loadedSettings by remember { mutableStateOf<JSONObject?>(null) }
+    var reloadKey by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var testingChrome by remember { mutableStateOf(false) }
@@ -80,7 +81,8 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     var authWasDisabled by remember { mutableStateOf(false) }
     var currentPassword by remember { mutableStateOf("") }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadKey) {
+        error = ""
         try {
             val loaded = repository.getSettings()
             settings = loaded
@@ -101,8 +103,15 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     if (settings == null) {
         Column(Modifier.fillMaxSize()) {
             TopBar("General", onBack = onBack)
-            if (error.isNotBlank()) InfoBanner(error, Modifier.padding(16.dp), KumaColors.Down)
-            else EmptyState(Icons.Default.Info, "Loading settings…", "Fetching server configuration.")
+            if (error.isNotBlank()) {
+                InfoBanner(error, Modifier.padding(16.dp), KumaColors.Down)
+                Button(
+                    onClick = { reloadKey++ },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                ) { Text("Retry") }
+            } else {
+                EmptyState(Icons.Default.Info, "Loading settings…", "Fetching server configuration.")
+            }
         }
         return
     }
@@ -601,6 +610,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     var retention by remember { mutableStateOf("180") }
     var databaseSize by remember { mutableStateOf<Long?>(null) }
     var error by remember { mutableStateOf("") }
+    var sizeError by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     val retentionValue = retention.toIntOrNull()
@@ -610,8 +620,9 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         scope.launch {
             try {
                 databaseSize = repository.getDatabaseSize().long("size")
+                sizeError = ""
             } catch (e: Exception) {
-                error = e.message ?: "Could not read database size"
+                sizeError = e.message ?: "Could not read database size"
             }
         }
     }
@@ -630,6 +641,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { TopBar("Data", subtitle = "Retention and maintenance", onBack = onBack) }
         if (error.isNotBlank()) item { InfoBanner(error, Modifier.fillMaxWidth(), KumaColors.Down) }
+        if (sizeError.isNotBlank()) item { InfoBanner(sizeError, Modifier.fillMaxWidth(), KumaColors.Down) }
         item {
             FormSection("Data retention") {
                 Field(
@@ -737,7 +749,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
 @Composable
 fun AboutScreen(repository: KumaRepository, onBack: () -> Unit) {
     val info by repository.serverInfo.collectAsStateWithLifecycle()
-    val url = repository.serverUrl
+    val url by repository.serverUrlFlow.collectAsStateWithLifecycle()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { TopBar("About", subtitle = "KumaDroid", onBack = onBack) }
         item {

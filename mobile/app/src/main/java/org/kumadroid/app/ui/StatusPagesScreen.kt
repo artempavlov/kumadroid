@@ -60,8 +60,10 @@ fun StatusPagesScreen(
     val scope = rememberCoroutineScope()
     var showAdd by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<StatusPage?>(null) }
+    var deleting by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var dialogError by remember { mutableStateOf("") }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
@@ -98,19 +100,25 @@ fun StatusPagesScreen(
 
     if (showAdd) {
         AddStatusPageDialog(
-            onDismiss = { showAdd = false },
+            onDismiss = { if (!busy) { showAdd = false; dialogError = "" } },
+            busy = busy,
+            error = dialogError,
+            onClearError = { dialogError = "" },
             onAdd = { title, slug ->
-                showAdd = false
-                scope.launch {
+                if (!busy) {
                     busy = true
-                    try {
-                        val savedSlug = repository.addStatusPage(title, slug)
-                        error = ""
-                        onOpen(savedSlug)
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not create status page"
-                    } finally {
-                        busy = false
+                    dialogError = ""
+                    error = ""
+                    scope.launch {
+                        try {
+                            val savedSlug = repository.addStatusPage(title, slug)
+                            showAdd = false
+                            onOpen(savedSlug)
+                        } catch (e: Exception) {
+                            dialogError = e.message ?: "Could not create status page"
+                        } finally {
+                            busy = false
+                        }
                     }
                 }
             },
@@ -125,23 +133,20 @@ fun StatusPagesScreen(
             destructive = true,
             onDismiss = { deleteTarget = null },
             onConfirm = {
-                error = ""
-                scope.launch {
-                    try {
-                        repository.deleteStatusPage(page.slug)
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not delete status page"
+                if (!deleting) {
+                    deleting = true
+                    error = ""
+                    scope.launch {
+                        try {
+                            repository.deleteStatusPage(page.slug)
+                        } catch (e: Exception) {
+                            error = e.message ?: "Could not delete status page"
+                        } finally {
+                            deleting = false
+                        }
                     }
                 }
             },
-        )
-    }
-    if (busy) {
-        AlertDialog(
-            onDismissRequest = {},
-            confirmButton = {},
-            title = { Text("Creating status page…") },
-            text = { Text("Waiting for the server.") },
         )
     }
 }
@@ -236,15 +241,22 @@ fun statusPageSlugify(value: String): String =
         .replace(Regex("[^a-z0-9]+"), "-")
         .trim('-')
         .take(64)
+        .trimEnd('-')
 
 @Composable
-private fun AddStatusPageDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit) {
+private fun AddStatusPageDialog(
+    onDismiss: () -> Unit,
+    busy: Boolean,
+    error: String,
+    onClearError: () -> Unit,
+    onAdd: (String, String) -> Unit,
+) {
     var title by remember { mutableStateOf("") }
     var slug by remember { mutableStateOf("") }
     var slugEdited by remember { mutableStateOf(false) }
     val slugValid = statusPageSlugPattern.matches(slug)
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("New status page") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -253,6 +265,7 @@ private fun AddStatusPageDialog(onDismiss: () -> Unit, onAdd: (String, String) -
                     title,
                     { value ->
                         title = value
+                        onClearError()
                         if (!slugEdited) slug = statusPageSlugify(value)
                     },
                     placeholder = "Service status",
@@ -261,6 +274,7 @@ private fun AddStatusPageDialog(onDismiss: () -> Unit, onAdd: (String, String) -
                     "Slug",
                     slug,
                     { value ->
+                        onClearError()
                         slugEdited = true
                         slug = value.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' }
                     },
@@ -273,22 +287,29 @@ private fun AddStatusPageDialog(onDismiss: () -> Unit, onAdd: (String, String) -
                     },
                 )
                 if (slugEdited && statusPageSlugify(title).isNotEmpty() && slug != statusPageSlugify(title)) {
-                    TextButton(onClick = {
-                        slug = statusPageSlugify(title)
-                        slugEdited = false
-                    }) {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            onClearError()
+                            slug = statusPageSlugify(title)
+                            slugEdited = false
+                        },
+                    ) {
                         Text("Generate slug from title")
                     }
+                }
+                if (error.isNotBlank()) {
+                    Text(error, color = KumaColors.Down, style = MaterialTheme.typography.bodySmall)
                 }
             }
         },
         confirmButton = {
             Button(
                 onClick = { onAdd(title.trim(), slug.trim()) },
-                enabled = title.isNotBlank() && slugValid,
+                enabled = title.isNotBlank() && slugValid && !busy,
                 shape = RoundedCornerShape(50),
-            ) { Text("Create") }
+            ) { Text(if (busy) "Saving…" else "Create") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") } },
     )
 }

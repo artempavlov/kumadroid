@@ -59,6 +59,7 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
     var editing by remember { mutableStateOf<Tag?>(null) }
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Tag?>(null) }
+    var deletingBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
@@ -115,7 +116,7 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
         var name by remember(tag?.id, creating) { mutableStateOf(tag?.name ?: "") }
         var color by remember(tag?.id, creating) { mutableStateOf(tag?.color ?: tagColors.first()) }
         var dialogError by remember(tag?.id, creating) { mutableStateOf("") }
-        var busy by remember { mutableStateOf(false) }
+        var busy by remember(tag?.id, creating) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!busy) { creating = false; editing = null } },
             title = { Text(if (tag == null) "New tag" else "Edit tag") },
@@ -166,9 +167,11 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 try {
                                     if (tag == null) repository.addTag(name.trim(), value)
                                     else repository.editTag(tag.id, name.trim(), value)
-                                    repository.refreshAll()
                                     creating = false
                                     editing = null
+                                    runCatching { repository.refreshAll() }.onFailure {
+                                        repository.notify("Tag saved, but the list could not be refreshed.")
+                                    }
                                 } catch (e: Exception) {
                                     dialogError = e.message ?: "Could not save tag"
                                 } finally {
@@ -193,14 +196,21 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
             destructive = true,
             onDismiss = { deleting = null },
         ) {
-            scope.launch {
-                try {
-                    repository.deleteTag(tag.id)
-                    repository.refreshAll()
-                    deleting = null
-                } catch (e: Exception) {
-                    error = e.message ?: "Could not delete tag"
-                    deleting = null
+            if (!deletingBusy) {
+                deletingBusy = true
+                deleting = null
+                scope.launch {
+                    try {
+                        repository.deleteTag(tag.id)
+                        error = ""
+                        runCatching { repository.refreshAll() }.onFailure {
+                            repository.notify("Tag deleted, but the list could not be refreshed.")
+                        }
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not delete tag"
+                    } finally {
+                        deletingBusy = false
+                    }
                 }
             }
         }

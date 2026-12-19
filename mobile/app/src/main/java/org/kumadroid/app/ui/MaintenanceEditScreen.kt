@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,7 +125,7 @@ fun MaintenanceEditScreen(
     val statusPages by repository.statusPages.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf<JSONObject?>(null) }
-    var savedId by remember { mutableStateOf(maintenanceId?.takeIf { it > 0 }) }
+    var savedId by rememberSaveable { mutableStateOf(maintenanceId?.takeIf { it > 0 }) }
     var loading by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -199,6 +200,19 @@ fun MaintenanceEditScreen(
             } else {
                 defaultMaintenance()
             }
+            // Load the complete scope before publishing a draft. If either
+            // request fails, the form must not become saveable with an empty
+            // selection set, because saving would wipe the real assignments.
+            val loadedMonitors = if (sourceId != null && sourceId > 0) {
+                repository.getMaintenanceMonitorIds(sourceId).toSet()
+            } else {
+                emptySet()
+            }
+            val loadedPages = if (sourceId != null && sourceId > 0) {
+                repository.getMaintenanceStatusPageIds(sourceId).toSet()
+            } else {
+                emptySet()
+            }
             draft = obj
             title = obj.str("title")
             description = obj.str("description")
@@ -218,17 +232,24 @@ fun MaintenanceEditScreen(
             weekdays = (0 until wd.length()).mapNotNull { wd.optInt(it).takeIf { v -> v > 0 } }.toSet()
             val dm = obj.optJSONArray("daysOfMonth") ?: JSONArray()
             daysOfMonth = (0 until dm.length()).mapNotNull { i ->
-                val v = dm.opt(i)
-                if (v is Number) v.toInt().toString() else v?.toString()
+                when (val v = dm.opt(i)) {
+                    null, JSONObject.NULL -> null
+                    is Number -> v.toInt().takeIf { it in 1..31 }?.toString()
+                    is String -> v.trim().takeIf {
+                        it.isNotBlank() && it != "null" &&
+                            (it.toIntOrNull()?.let { day -> day in 1..31 } ?: (it == "lastDay1"))
+                    }
+                    else -> null
+                }
             }.toSet()
-            if (sourceId != null && sourceId > 0) {
-                selectedMonitors = repository.getMaintenanceMonitorIds(sourceId).toSet()
-                selectedPages = repository.getMaintenanceStatusPageIds(sourceId).toSet()
-                allPages = statusPages.isNotEmpty() && statusPages.all { it.id in selectedPages }
-            }
+            selectedMonitors = loadedMonitors
+            selectedPages = loadedPages
+            allPages = statusPages.isNotEmpty() && statusPages.all { it.id in loadedPages }
             error = ""
             initialSnapshot = stateKey()
         } catch (e: Exception) {
+            draft = null
+            initialSnapshot = null
             error = e.message ?: "Could not load maintenance"
         } finally {
             loading = false

@@ -66,10 +66,11 @@ fun MonitorEventsScreen(
         }
         try {
             if (important) {
-                val next = repository.getImportantBeats(monitorId, if (reset) 0 else offset, 100)
-                beats = if (reset) next else (beats + next).distinctBy { it.json.toString() }
-                offset = if (reset) next.size else offset + next.size
-                hasMore = next.size >= 100
+                val next = repository.getImportantBeats(monitorId, if (reset) 0 else offset, 101)
+                val page = next.take(100)
+                beats = if (reset) page else (beats + page).distinctBy { it.json.toString() }
+                offset = if (reset) page.size else offset + page.size
+                hasMore = next.size > 100
             } else {
                 beats = repository.getMonitorBeats(monitorId, period)
             }

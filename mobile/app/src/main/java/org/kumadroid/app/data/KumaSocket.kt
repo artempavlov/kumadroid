@@ -77,6 +77,8 @@ class KumaSocket(private val scope: CoroutineScope) {
     @Volatile
     private var socketConnected = false
 
+    fun isConnected(): Boolean = socketConnected
+
     @Volatile
     private var closedByUser = false
 
@@ -248,7 +250,9 @@ class KumaSocket(private val scope: CoroutineScope) {
                     runCatching { ws.close(1000, "server closed") }
                     pending.values.forEach { it.completeExceptionally(KumaException("Connection closed")) }
                     pending.clear()
-                    _events.trySend(SocketEvent.Disconnected("Server closed the connection"))
+                    if (!closedByUser) {
+                        _events.trySend(SocketEvent.Disconnected("Server closed the connection"))
+                    }
                 }
                 '4' -> handleSocketPacket(ws, packet.substring(1))
                 else -> Unit
@@ -273,7 +277,9 @@ class KumaSocket(private val scope: CoroutineScope) {
                     runCatching { ws.close(1000, "session closed") }
                     pending.values.forEach { it.completeExceptionally(KumaException("Session closed")) }
                     pending.clear()
-                    _events.trySend(SocketEvent.Disconnected("Server closed the session", 1000))
+                    if (!closedByUser) {
+                        _events.trySend(SocketEvent.Disconnected("Server closed the session", 1000))
+                    }
                 }
                 '2' -> {
                     val body = packet.substring(1)

@@ -246,8 +246,17 @@ fun MonitorDetailScreen(
                         IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text(if (monitor.active) "Pause monitor" else "Resume monitor") },
+                                text = {
+                                    Text(
+                                        when {
+                                            monitor.parentInactive -> "Parent group paused"
+                                            monitor.active -> "Pause monitor"
+                                            else -> "Resume monitor"
+                                        },
+                                    )
+                                },
                                 leadingIcon = { Icon(if (monitor.active) Icons.Default.Pause else Icons.Default.PlayArrow, null) },
+                                enabled = !monitor.parentInactive,
                                 onClick = {
                                     menuOpen = false
                                     error = ""
@@ -683,7 +692,11 @@ fun MonitorDetailScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text(child.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    if (!child.active) "Paused" else statusLabel(childStatus),
+                                    when {
+                                        child.parentInactive -> "Parent paused"
+                                        !child.active -> "Paused"
+                                        else -> statusLabel(childStatus)
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = statusColor(childStatus),
                                 )
@@ -696,9 +709,16 @@ fun MonitorDetailScreen(
     }
 
     if (confirmDelete) {
+        val childCount = if (monitor.type == "group") monitors.count { it.parent == monitor.id } else 0
         ConfirmDialog(
             title = "Delete ${monitor.name}?",
-            message = "All heartbeats, events and settings for this monitor will be removed. This cannot be undone.",
+            message = if (monitor.type == "group") {
+                "All heartbeats, events and settings for this group" +
+                    (if (childCount > 0) " and its $childCount child monitor${if (childCount == 1) "" else "s"}" else "") +
+                    " will be removed. This cannot be undone."
+            } else {
+                "All heartbeats, events and settings for this monitor will be removed. This cannot be undone."
+            },
             confirmLabel = "Delete",
             destructive = true,
             onDismiss = { confirmDelete = false },
@@ -732,11 +752,18 @@ fun MonitorDetailScreen(
                     try {
                         if (what == "events") {
                             repository.clearEvents(monitor.id)
-                            history = runCatching { repository.getMonitorBeats(monitor.id, historyHours) }.getOrDefault(history)
+                            try {
+                                history = repository.getMonitorBeats(monitor.id, historyHours)
+                                historyError = ""
+                            } catch (e: Exception) {
+                                historyError = e.message ?: "Events cleared, but heartbeats could not be reloaded"
+                            }
                         } else {
                             repository.clearHeartbeats(monitor.id)
                             history = emptyList()
                             chart = emptyList()
+                            historyError = ""
+                            chartError = ""
                         }
                     } catch (e: Exception) {
                         error = e.message ?: "Action failed"

@@ -26,8 +26,12 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             tag="$GITHUB_REF_NAME"
+            if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Release tag '$tag' must use vMAJOR.MINOR.PATCH format"
+              exit 1
+            fi
           else
-            base_tag=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -v -- '-main\.' | head -n 1 || true)
+            base_tag=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
             base="${base_tag#v}"
             base="${base:-0.0.0}"
             tag="v${base}-main.${GITHUB_SHA:0:7}"

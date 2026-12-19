@@ -49,8 +49,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import org.kumadroid.app.data.Beat
@@ -76,8 +79,9 @@ fun PublicStatusPageScreen(
     var refreshSeconds by remember { mutableIntStateOf(30) }
     var logoBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     val scope = rememberCoroutineScope()
+    val loadMutex = remember { Mutex() }
 
-    suspend fun load(first: Boolean) {
+    suspend fun load(first: Boolean) = loadMutex.withLock {
         if (first) loading = true else refreshing = true
         try {
             data = repository.fetchStatusPageData(slug)
@@ -365,20 +369,20 @@ fun PublicStatusPageScreen(
                                         }
                                         if (config.bool("showCertificateExpiry")) {
                                             val daysValue = monitor.opt("certExpiryDaysRemaining")
-                                            val validCert = monitor.optBoolean("validCert", true)
-                                            if (daysValue is Number || monitor.has("validCert")) {
+                                            val validCert = monitor.optBoolean("validCert", false)
+                                            if (daysValue is Number) {
+                                                val days = daysValue.toInt()
                                                 val certMessage = when {
                                                     !validCert -> "Certificate invalid"
-                                                    daysValue is Number && daysValue.toInt() < 0 -> "Certificate expired"
-                                                    daysValue is Number && daysValue.toInt() == 0 -> "Certificate expires today"
-                                                    daysValue is Number -> "Certificate expires in ${daysValue.toInt()} days"
-                                                    else -> "Certificate expiry information unavailable"
+                                                    days < 0 -> "Certificate expired"
+                                                    days == 0 -> "Certificate expires today"
+                                                    else -> "Certificate expires in $days days"
                                                 }
                                                 Spacer(Modifier.height(3.dp))
                                                 Text(
                                                     certMessage,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = if (!validCert || (daysValue is Number && daysValue.toInt() < 0)) {
+                                                    color = if (!validCert || days < 0) {
                                                         KumaColors.Down
                                                     } else {
                                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -517,7 +521,7 @@ private fun MaintenanceNotice(item: JSONObject) {
                 val value = times.optJSONObject(index) ?: return ""
                 val hours = value.num("hours", 0).toInt()
                 val minutes = value.num("minutes", 0).toInt()
-                return "%02d:%02d".format(hours, minutes)
+                return String.format(Locale.US, "%02d:%02d", hours, minutes)
             }
             val startTime = timeText(0)
             val endTime = timeText(1)

@@ -52,6 +52,8 @@ fun MaintenancesScreen(
     val maintenances by repository.maintenances.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
+    var actingId by remember { mutableStateOf<Long?>(null) }
+    var deleting by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<Maintenance?>(null) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
@@ -81,14 +83,21 @@ fun MaintenancesScreen(
                 onDelete = { deleteTarget = maintenance },
                 onClone = { onClone(maintenance.id) },
                 onToggle = {
-                    error = ""
-                    scope.launch {
-                        try {
-                            if (maintenance.active) repository.pauseMaintenance(maintenance.id)
-                            else repository.resumeMaintenance(maintenance.id)
-                            repository.refreshAll()
-                        } catch (e: Exception) {
-                            error = e.message ?: "Could not update maintenance"
+                    if (actingId == null) {
+                        actingId = maintenance.id
+                        error = ""
+                        scope.launch {
+                            try {
+                                if (maintenance.active) repository.pauseMaintenance(maintenance.id)
+                                else repository.resumeMaintenance(maintenance.id)
+                                runCatching { repository.refreshAll() }.onFailure {
+                                    repository.notify("Maintenance updated, but the list could not be refreshed.")
+                                }
+                            } catch (e: Exception) {
+                                error = e.message ?: "Could not update maintenance"
+                            } finally {
+                                actingId = null
+                            }
                         }
                     }
                 },
@@ -103,13 +112,18 @@ fun MaintenancesScreen(
             confirmLabel = "Delete",
             destructive = true,
             onConfirm = {
-                error = ""
-                scope.launch {
-                    try {
-                        repository.deleteMaintenance(target.id)
-                        deleteTarget = null
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not delete maintenance"
+                if (!deleting) {
+                    deleting = true
+                    error = ""
+                    scope.launch {
+                        try {
+                            repository.deleteMaintenance(target.id)
+                            deleteTarget = null
+                        } catch (e: Exception) {
+                            error = e.message ?: "Could not delete maintenance"
+                        } finally {
+                            deleting = false
+                        }
                     }
                 }
             },

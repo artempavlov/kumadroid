@@ -61,10 +61,10 @@ import org.kumadroid.app.data.num
 import org.kumadroid.app.data.str
 
 private enum class DashFilter(val label: String) {
-    All("All"), Up("Up"), Down("Down"), Paused("Paused")
+    All("All"), Up("Up"), Down("Down"), Maintenance("Maintenance"), Paused("Paused")
 }
 
-internal data class DashboardCounts(val up: Int, val down: Int, val paused: Int)
+internal data class DashboardCounts(val up: Int, val down: Int, val paused: Int, val maintenance: Int = 0)
 
 /** Counts every check, including monitors nested inside group folders. */
 internal fun dashboardCounts(monitors: List<Monitor>, heartbeats: Map<Long, List<Beat>>): DashboardCounts {
@@ -76,6 +76,7 @@ internal fun dashboardCounts(monitors: List<Monitor>, heartbeats: Map<Long, List
             status == KumaStatus.DOWN || status == KumaStatus.PENDING
         },
         paused = checks.count { statusForMonitor(it, heartbeats[it.id]) == -1 },
+        maintenance = checks.count { statusForMonitor(it, heartbeats[it.id]) == KumaStatus.MAINTENANCE },
     )
 }
 
@@ -123,15 +124,18 @@ fun DashboardScreen(
             DashFilter.All -> true
             DashFilter.Up -> status == KumaStatus.UP
             DashFilter.Down -> status == KumaStatus.DOWN || status == KumaStatus.PENDING
+            DashFilter.Maintenance -> status == KumaStatus.MAINTENANCE
             DashFilter.Paused -> status == -1
         }
     }
     // Groups may contain other groups. Visibility is resolved recursively with cycle
     // protection so a matching monitor deep inside nested folders keeps every ancestor visible.
     val visibleIds = mutableSetOf<Long>()
+    val visited = mutableSetOf<Long>()
     val visiting = mutableSetOf<Long>()
     fun visit(monitor: Monitor, ancestorNameMatches: Boolean): Boolean {
         if (!visiting.add(monitor.id)) return false
+        visited += monitor.id
         try {
             if (monitor.type != "group") {
                 val visible = (needle.isEmpty() || ancestorNameMatches || matchesQuery(monitor)) && matchesFilter(monitor)
@@ -154,8 +158,16 @@ fun DashboardScreen(
             visiting.remove(monitor.id)
         }
     }
-    roots.forEach { visit(it, false) }
-    val visibleRoots = roots.filter { it.id in visibleIds }
+    val allRoots = roots.toMutableList()
+    allRoots.forEach { visit(it, false) }
+    // Corrupt data can make groups parent each other in a cycle. Such groups are
+    // not roots by parent, so promote any unvisited group to a root to keep it
+    // reachable instead of hiding the whole cycle and its children.
+    monitors.filter { it.type == "group" && it.id !in visited }.forEach { group ->
+        allRoots += group
+        visit(group, false)
+    }
+    val visibleRoots = allRoots.filter { it.id in visibleIds }.distinctBy { it.id }
     // Group children are still checks, even though they are rendered inside a folder.
     val checks = monitors.filter { it.type != "group" }
     val counts = dashboardCounts(monitors, heartbeats)
@@ -215,6 +227,14 @@ fun DashboardScreen(
                     modifier = Modifier.weight(1f),
                 )
                 SummaryPill(
+                    "Maint.",
+                    counts.maintenance,
+                    KumaColors.Pending,
+                    selected = filter == DashFilter.Maintenance,
+                    onClick = { filterName = if (filter == DashFilter.Maintenance) DashFilter.All.name else DashFilter.Maintenance.name },
+                    modifier = Modifier.weight(1f),
+                )
+                SummaryPill(
                     "Paused",
                     counts.paused,
                     MaterialTheme.colorScheme.onSurfaceVariant,
@@ -237,6 +257,7 @@ fun DashboardScreen(
                             DashFilter.All -> checks.size
                             DashFilter.Up -> counts.up
                             DashFilter.Down -> counts.down
+                            DashFilter.Maintenance -> counts.maintenance
                             DashFilter.Paused -> counts.paused
                         }
                         ChipButton("${f.label} ($count)", filter == f) { filterName = f.name }
@@ -590,10 +611,22 @@ private fun MonitorMenu(monitor: Monitor, onEdit: () -> Unit, onTogglePause: () 
                 onClick = { open = false; onEdit() },
             )
             DropdownMenuItem(
-                text = { Text(if (monitor.active) "Pause" else "Resume") },
-                leadingIcon = {
-                    Icon(if (monitor.active) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null)
+                text = {
+                    Text(
+                        when {
+                            monitor.parentInactive -> "Parent group paused"
+                            monitor.active -> "Pause"
+                            else -> "Resume"
+                        },
+                    )
                 },
+                leadingIcon = {
+                    Icon(
+                        if (monitor.active) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = null,
+                    )
+                },
+                enabled = !monitor.parentInactive,
                 onClick = { open = false; onTogglePause() },
             )
         }

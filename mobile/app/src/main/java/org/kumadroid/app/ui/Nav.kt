@@ -77,6 +77,37 @@ class Navigator(start: Screen = Screen.Dashboard) {
     }
 }
 
+/**
+ * Compact stable Compose saveable key for a screen. Derived from route type and
+ * ids only, so large NotificationEdit draft JSON never becomes a state key.
+ */
+fun Screen.stateKey(): String = when (this) {
+    Screen.Dashboard -> "dashboard"
+    Screen.StatusPages -> "statusPages"
+    Screen.Maintenances -> "maintenances"
+    Screen.Settings -> "settings"
+    Screen.Tags -> "tags"
+    Screen.Notifications -> "notifications"
+    Screen.ApiKeys -> "apiKeys"
+    Screen.Appearance -> "appearance"
+    Screen.DockerHosts -> "dockerHosts"
+    Screen.Proxies -> "proxies"
+    Screen.ReverseProxy -> "reverseProxy"
+    Screen.RemoteBrowsers -> "remoteBrowsers"
+    Screen.GeneralSettings -> "generalSettings"
+    Screen.SecuritySettings -> "securitySettings"
+    Screen.DataSettings -> "dataSettings"
+    Screen.About -> "about"
+    is Screen.MonitorDetail -> "monitorDetail:$id"
+    is Screen.MonitorEdit -> "monitorEdit:${id ?: ""}:${parent ?: ""}:${cloneFrom ?: ""}"
+    is Screen.MonitorEvents -> "monitorEvents:$id:$important"
+    is Screen.NotificationEdit -> "notificationEdit:${draft?.hashCode() ?: 0}"
+    is Screen.StatusPageEdit -> "statusPageEdit:$slug"
+    is Screen.PublicStatusPage -> "publicStatusPage:$slug"
+    is Screen.Incidents -> "incidents:$slug"
+    is Screen.MaintenanceEdit -> "maintenanceEdit:${id ?: ""}:${cloneFrom ?: ""}"
+}
+
 /** Keeps the navigation stack across configuration changes and process restarts. */
 val NavigatorSaver: Saver<Navigator, String> = Saver(
     save = { navigator ->
