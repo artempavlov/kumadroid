@@ -46,7 +46,7 @@ class DashboardCountsTest {
         val counts = dashboardCounts(listOf(group, pending), emptyMap())
 
         assertEquals(0, counts.up)
-        assertEquals(0, counts.down)
+        assertEquals(1, counts.down)
         assertEquals(0, counts.paused)
     }
 }

@@ -252,15 +252,21 @@ fun StatusPageEditScreen(
             // Always load editable config via Socket.IO `getStatusPage` so private fields
             // such as `domainNameList` (omitted from public `/api/status-page/:slug`) are preserved.
             val config = repository.getStatusPageConfig(slug)
-            val data = runCatching { repository.fetchStatusPageData(slug) }.getOrNull()
             applyConfig(config)
-            groupsLoaded = if (data == null) {
-                false
-            } else {
-                applyGroups(data.optJSONArray("publicGroupList"))
+            val data = try {
+                repository.fetchStatusPageData(slug)
+            } catch (e: Exception) {
+                groupsLoaded = false
+                error = "Could not load monitor groups: ${e.message ?: "unknown error"}"
+                return@LaunchedEffect
             }
-            error = ""
-            if (groupsLoaded) initialSnapshot = stateKey()
+            groupsLoaded = applyGroups(data.optJSONArray("publicGroupList"))
+            if (groupsLoaded) {
+                error = ""
+                initialSnapshot = stateKey()
+            } else {
+                error = "Could not load monitor groups. Reopen this page and try again."
+            }
         } catch (e: Exception) {
             error = e.message ?: "Could not load status page"
         } finally {
@@ -325,7 +331,7 @@ fun StatusPageEditScreen(
                 }
                 val saved = repository.saveStatusPage(slug, config, logo.trim(), groupArray)
                 applyGroups(saved)
-                info = "Status page saved"
+                repository.notify("Status page saved.")
                 onBack()
             } catch (e: Exception) {
                 error = e.message ?: "Could not save status page"

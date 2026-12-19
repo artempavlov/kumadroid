@@ -156,12 +156,13 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
                         Spacer(Modifier.height(4.dp))
                         TextButton(
                             onClick = {
+                                val previousSavedToken = savedToken
                                 busy = true
                                 error = ""
                                 scope.launch {
                                     try {
                                         repository.removeCloudflaredToken()
-                                        if (token == savedToken) token = ""
+                                        if (token == previousSavedToken) token = ""
                                         repository.notify("Saved tunnel token removed.")
                                     } catch (e: Exception) {
                                         error = e.message ?: "Could not remove token"

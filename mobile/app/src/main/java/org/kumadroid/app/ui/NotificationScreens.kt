@@ -350,9 +350,9 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
                     SmallActionButton(
                         if (testing) "Testing…" else "Test",
                         onClick = {
+                            testingId = id
                             scope.launch {
                                 error = ""
-                                testingId = id
                                 try {
                                     val message = repository.testNotification(notification)
                                     testResults = testResults + (id to (true to message))
@@ -616,7 +616,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
                                         }
                                     },
                                     singleLine = !field.multiline,
-                                    keyboardType = if (field.numeric) KeyboardType.Number else KeyboardType.Text,
+                                    keyboardType = KeyboardType.Text,
                                 )
                             }
                         }

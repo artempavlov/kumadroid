@@ -71,7 +71,10 @@ internal fun dashboardCounts(monitors: List<Monitor>, heartbeats: Map<Long, List
     val checks = monitors.filter { it.type != "group" }
     return DashboardCounts(
         up = checks.count { statusForMonitor(it, heartbeats[it.id]) == KumaStatus.UP },
-        down = checks.count { statusForMonitor(it, heartbeats[it.id]) == KumaStatus.DOWN },
+        down = checks.count {
+            val status = statusForMonitor(it, heartbeats[it.id])
+            status == KumaStatus.DOWN || status == KumaStatus.PENDING
+        },
         paused = checks.count { statusForMonitor(it, heartbeats[it.id]) == -1 },
     )
 }
@@ -300,9 +303,6 @@ fun DashboardScreen(
                             scope.launch {
                                 try {
                                     if (monitor.active) repository.pauseMonitor(monitor.id) else repository.resumeMonitor(monitor.id)
-                                    // The server does not push updateMonitorIntoList for
-                                    // pause/resume, so reload the list to refresh the card.
-                                    repository.refreshAll()
                                 } catch (e: Exception) {
                                     error = e.message ?: "Action failed"
                                 }

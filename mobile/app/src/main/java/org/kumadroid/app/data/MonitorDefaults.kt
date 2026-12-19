@@ -100,6 +100,8 @@ object MonitorCatalog {
         else -> 48
     }
 
+    fun defaultInterval(type: String): Int = if (type == "ntp") 300 else 60
+
     fun defaultFor(type: String): JSONObject = JSONObject().apply {
         put("type", type)
         put("name", "")

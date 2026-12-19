@@ -129,6 +129,7 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                     }
                     Switch(
                         checked = active,
+                        enabled = !expired,
                         onCheckedChange = { enabled ->
                             scope.launch {
                                 try {

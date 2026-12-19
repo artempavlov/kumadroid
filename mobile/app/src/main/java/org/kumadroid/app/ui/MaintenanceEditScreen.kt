@@ -175,10 +175,13 @@ fun MaintenanceEditScreen(
     val dirty = initialSnapshot != null && stateKey() != initialSnapshot
 
     fun attemptBack() {
-        if (dirty && !saving) showDiscard = true else onBack()
+        if (saving) return
+        if (dirty) showDiscard = true else onBack()
     }
 
-    BackHandler(enabled = dirty && !saving) { showDiscard = true }
+    BackHandler(enabled = saving || (dirty && !saving)) {
+        if (!saving) showDiscard = true
+    }
 
     LaunchedEffect(maintenanceId, cloneFromId) {
         loading = true
@@ -273,26 +276,39 @@ fun MaintenanceEditScreen(
             val minutes = parts[1].toIntOrNull() ?: return false
             return hours in 0..23 && minutes in 0..59
         }
-        // Only a single window needs an effective date range. Recurring and
-        // cron maintenance runs indefinitely unless the user optionally sets
-        // one, so blank dates are valid there.
-        val hasDateRange = dateStart.isNotBlank() || dateEnd.isNotBlank()
-        if (strategy == "single" || (strategy != "manual" && hasDateRange)) {
-            val start = runCatching { LocalDateTime.parse(dateStart, dateTimeFormat) }.getOrNull()
-            val end = runCatching { LocalDateTime.parse(dateEnd, dateTimeFormat) }.getOrNull()
-            if (start == null || end == null) {
-                error = "Use date format yyyy-MM-ddTHH:mm in the effective date range"
-                return
-            }
-            if (!end.isAfter(start)) {
-                error = "End must be after start"
+        // A single window needs both effective dates. Cron and recurring
+        // windows may leave either or both dates blank, but any date that is
+        // supplied must use the expected format and a valid order.
+        val startResult = runCatching { LocalDateTime.parse(dateStart, dateTimeFormat) }
+        val endResult = runCatching { LocalDateTime.parse(dateEnd, dateTimeFormat) }
+        val start = if (dateStart.isBlank()) null else startResult.getOrNull()
+        val end = if (dateEnd.isBlank()) null else endResult.getOrNull()
+        if ((dateStart.isNotBlank() && start == null) || (dateEnd.isNotBlank() && end == null)) {
+            error = "Use date format yyyy-MM-ddTHH:mm in the effective date range"
+            return
+        }
+        if (strategy == "single" && (start == null || end == null)) {
+            error = "Start and end are required for a single maintenance window"
+            return
+        }
+        if (start != null && end != null && !end.isAfter(start)) {
+            error = "End must be after start"
+            return
+        }
+        val timezoneValue = timezone.trim().ifBlank { "SAME_AS_SERVER" }
+        if (timezoneValue != "SAME_AS_SERVER") {
+            try {
+                java.time.ZoneId.of(timezoneValue)
+            } catch (_: Exception) {
+                error = "Use a valid IANA timezone, UTC, or SAME_AS_SERVER"
                 return
             }
         }
         when (strategy) {
             "cron" -> {
-                if (cron.trim().split(Regex("\\s+")).size != 5) {
-                    error = "Cron expression must have five fields"
+                val fields = cron.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size
+                if (fields != 5 && fields != 6) {
+                    error = "Cron expression must have five fields (or six with seconds)"
                     return
                 }
                 if ((duration.toIntOrNull() ?: 0) <= 0) {
@@ -358,7 +374,7 @@ fun MaintenanceEditScreen(
                 } else "Edit maintenance",
                 onBack = { attemptBack() },
                 actions = {
-                    TextButton(onClick = { save() }, enabled = !saving && !loading) {
+                    TextButton(onClick = { save() }, enabled = !saving && !loading && draft != null) {
                         Text(if (saving) "Saving…" else "Save")
                     }
                 },
@@ -366,6 +382,13 @@ fun MaintenanceEditScreen(
         }
         if (loading) {
             item { Text("Loading…", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        } else if (draft == null) {
+            item {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    InfoBanner(error.ifBlank { "Could not load maintenance." }, tone = KumaColors.Down)
+                    Text("The maintenance window is not available. Go back and try again.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         } else {
             item {
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -69,6 +69,7 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val statusPages by repository.statusPages.collectAsStateWithLifecycle()
     var settings by remember { mutableStateOf<JSONObject?>(null) }
+    var loadedSettings by remember { mutableStateOf<JSONObject?>(null) }
     var error by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var testingChrome by remember { mutableStateOf(false) }
@@ -83,6 +84,7 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         try {
             val loaded = repository.getSettings()
             settings = loaded
+            loadedSettings = JSONObject(loaded.toString())
             tlsDays = loaded.optJSONArray("tlsExpiryNotifyDays")?.joinInts() ?: "7, 14, 21"
             domainDays = loaded.optJSONArray("domainExpiryNotifyDays")?.joinInts() ?: "7, 14, 21"
             retentionDays = loaded.optInt("keepDataPeriodDays", 180).toString()
@@ -137,8 +139,22 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     keyboardType = KeyboardType.Number,
                     isError = retentionDays.toIntOrNull() == null,
                 )
-                Field("TLS expiry notification days", tlsDays, { tlsDays = it }, supporting = "Comma-separated days before expiry.")
-                Field("Domain expiry notification days", domainDays, { domainDays = it }, supporting = "Comma-separated days before expiry.")
+                val tlsList = parseDayList(tlsDays)
+                val domainList = parseDayList(domainDays)
+                Field(
+                    "TLS expiry notification days",
+                    tlsDays,
+                    { tlsDays = it },
+                    supporting = if (tlsList == null) "Use comma-separated non-negative whole days." else "Comma-separated days before expiry.",
+                    isError = tlsList == null,
+                )
+                Field(
+                    "Domain expiry notification days",
+                    domainDays,
+                    { domainDays = it },
+                    supporting = if (domainList == null) "Use comma-separated non-negative whole days." else "Comma-separated days before expiry.",
+                    isError = domainList == null,
+                )
             }
         }
         item {
@@ -189,9 +205,13 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         item {
             val retentionValue = retentionDays.toIntOrNull()
             val retentionValid = retentionValue != null && retentionValue >= 0
+            val tlsList = parseDayList(tlsDays)
+            val domainList = parseDayList(domainDays)
+            val listsValid = tlsList != null && domainList != null
             val needsPassword = s.bool("disableAuth") && !authWasDisabled
             val blocker = when {
                 !retentionValid -> "Enter 0 or a positive number of days to save."
+                !listsValid -> "Expiry notification days must be non-negative whole numbers separated by commas."
                 needsPassword && currentPassword.isBlank() -> "Enter your current password to disable authentication."
                 else -> ""
             }
@@ -204,18 +224,39 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 )
             }
             Button(
-                enabled = !saving && retentionValid && (!needsPassword || currentPassword.isNotBlank()),
+                enabled = !saving && retentionValid && listsValid && (!needsPassword || currentPassword.isNotBlank()),
                 onClick = {
                     scope.launch {
                         saving = true
                         error = ""
                         try {
-                            val next = JSONObject(s.toString())
-                            next.put("keepDataPeriodDays", retentionValue ?: 180)
-                            next.put("tlsExpiryNotifyDays", parseInts(tlsDays))
-                            next.put("domainExpiryNotifyDays", parseInts(domainDays))
+                            val latest = repository.getSettings()
+                            val next = JSONObject(latest.toString())
+                            val baseline = loadedSettings ?: JSONObject()
+                            // Only send fields changed on this screen, merged over
+                            // the latest server snapshot, so concurrent edits from
+                            // another session are not overwritten.
+                            listOf(
+                                "serverTimezone", "entryPage", "primaryBaseURL", "searchEngineIndex",
+                                "checkUpdate", "trustProxy", "nscd", "steamAPIKey", "globalpingApiToken",
+                                "chromeExecutable", "disableAuth",
+                            ).forEach { key ->
+                                if (s.opt(key)?.toString() != baseline.opt(key)?.toString()) {
+                                    next.put(key, s.opt(key))
+                                }
+                            }
+                            if (retentionValue != baseline.optInt("keepDataPeriodDays", 180)) {
+                                next.put("keepDataPeriodDays", retentionValue ?: 180)
+                            }
+                            if (tlsList != null && tlsList.toString() != baseline.optJSONArray("tlsExpiryNotifyDays")?.toString()) {
+                                next.put("tlsExpiryNotifyDays", tlsList)
+                            }
+                            if (domainList != null && domainList.toString() != baseline.optJSONArray("domainExpiryNotifyDays")?.toString()) {
+                                next.put("domainExpiryNotifyDays", domainList)
+                            }
                             repository.setSettings(next, currentPassword.takeIf { needsPassword })
                             settings = next
+                            loadedSettings = JSONObject(next.toString())
                             authWasDisabled = next.bool("disableAuth")
                             currentPassword = ""
                             repository.notify("Settings saved.")
@@ -234,9 +275,12 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
 
 private fun JSONArray.joinInts(): String = (0 until length()).joinToString(", ") { optInt(it).toString() }
 
-private fun parseInts(text: String): JSONArray {
+internal fun parseDayList(text: String): JSONArray? {
+    val tokens = text.split(',', ' ', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return null
+    val values = tokens.map { token -> token.toIntOrNull()?.takeIf { it >= 0 } ?: return null }
     val array = JSONArray()
-    text.split(',', ' ', ';').mapNotNull { it.trim().toIntOrNull() }.distinct().sorted().forEach { array.put(it) }
+    values.distinct().sorted().forEach { array.put(it) }
     return array
 }
 
@@ -264,6 +308,14 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     var confirmDisconnect by remember { mutableStateOf(false) }
     var disconnectBusy by remember { mutableStateOf(false) }
 
+    fun closeSetupDialog() {
+        setupUri = null
+        faPassword = ""
+        token = ""
+        tokenValid = false
+        setupDialogError = ""
+    }
+
     LaunchedEffect(Unit) {
         try {
             twoFa = repository.twoFaStatus()
@@ -281,12 +333,12 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 PasswordField("Current password", currentPassword, { currentPassword = it })
                 PasswordField(
                     "New password", newPassword, { newPassword = it },
-                    supporting = if (newPassword.isNotEmpty() && newPassword.length < 6) {
-                        "Use at least 6 characters."
+                    supporting = if (newPassword.isNotEmpty() && !isStrongPassword(newPassword)) {
+                        "Use at least 6 characters with a mix of letters, digits or symbols."
                     } else {
-                        "At least 6 characters."
+                        "At least 6 characters with a mix of character types."
                     },
-                    isError = newPassword.isNotEmpty() && newPassword.length < 6,
+                    isError = newPassword.isNotEmpty() && !isStrongPassword(newPassword),
                 )
                 PasswordField(
                     "Confirm new password", confirmPassword, { confirmPassword = it },
@@ -298,7 +350,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     isError = confirmPassword.isNotEmpty() && confirmPassword != newPassword,
                 )
                 Button(
-                    enabled = currentPassword.isNotBlank() && newPassword.length >= 6 && newPassword == confirmPassword && !changing,
+                    enabled = currentPassword.isNotBlank() && isStrongPassword(newPassword) && newPassword == confirmPassword && !changing,
                     onClick = {
                         scope.launch {
                             changing = true
@@ -427,7 +479,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
 
     setupUri?.let { uri ->
         AlertDialog(
-            onDismissRequest = { if (!enabling) setupUri = null },
+            onDismissRequest = { if (!enabling) closeSetupDialog() },
             title = { Text("Scan the QR code") },
             text = {
                 Column(
@@ -481,8 +533,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                             try {
                                 repository.save2FA(faPassword)
                                 twoFa = true
-                                setupUri = null
-                                faPassword = ""
+                                closeSetupDialog()
                                 repository.notify("Two-factor authentication enabled.")
                             } catch (e: Exception) {
                                 setupDialogError = e.message ?: "Could not enable 2FA"
@@ -493,7 +544,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     },
                 ) { Text(if (enabling) "Enabling…" else "Enable 2FA") }
             },
-            dismissButton = { TextButton(enabled = !enabling, onClick = { setupUri = null }) { Text("Close") } },
+            dismissButton = { TextButton(enabled = !enabling, onClick = { closeSetupDialog() }) { Text("Close") } },
         )
     }
 
@@ -599,7 +650,8 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                             busy = true
                             error = ""
                             try {
-                                val next = JSONObject((settings ?: JSONObject()).toString())
+                                val latest = repository.getSettings()
+                                val next = JSONObject(latest.toString())
                                 next.put("keepDataPeriodDays", retentionValue ?: 0)
                                 repository.setSettings(next)
                                 settings = next

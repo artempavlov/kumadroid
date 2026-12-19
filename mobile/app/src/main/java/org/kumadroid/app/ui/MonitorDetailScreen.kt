@@ -38,7 +38,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -109,10 +108,12 @@ fun MonitorDetailScreen(
 
     var history by remember { mutableStateOf<List<Beat>>(emptyList()) }
     var chart by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
-    var historyHours by remember { mutableIntStateOf(24) }
+    var historyHours by rememberSaveable { mutableIntStateOf(24) }
     var chartHours by rememberSaveable { mutableIntStateOf(24) }
     var loadingHistory by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
+    var historyError by remember { mutableStateOf("") }
+    var chartError by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -193,21 +194,22 @@ fun MonitorDetailScreen(
     LaunchedEffect(monitorId, historyHours) {
         loadingHistory = true
         history = emptyList()
-        error = ""
+        historyError = ""
         try {
             history = repository.getMonitorBeats(monitorId, historyHours)
         } catch (e: Exception) {
-            error = e.message ?: "Could not load heartbeats"
+            historyError = e.message ?: "Could not load heartbeats"
         } finally {
             loadingHistory = false
         }
     }
     LaunchedEffect(monitorId, chartHours) {
         chart = emptyList()
+        chartError = ""
         try {
             chart = repository.getChartData(monitorId, chartHours)
         } catch (e: Exception) {
-            error = e.message ?: "Could not load chart"
+            chartError = e.message ?: "Could not load chart"
         }
     }
 
@@ -252,7 +254,6 @@ fun MonitorDetailScreen(
                                     scope.launch {
                                         try {
                                             if (monitor.active) repository.pauseMonitor(monitor.id) else repository.resumeMonitor(monitor.id)
-                                            repository.refreshAll()
                                         } catch (e: Exception) {
                                             error = e.message ?: "Action failed"
                                         }
@@ -565,6 +566,17 @@ fun MonitorDetailScreen(
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = onEvents) { Text("View all") }
                     }
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(24 to "24h", 168 to "7d", 720 to "30d").forEach { (hours, label) ->
+                            ChipButton(label, historyHours == hours) { historyHours = hours }
+                        }
+                    }
+                    if (historyError.isNotBlank()) {
+                        InfoBanner(historyError, tone = KumaColors.Down)
+                    }
                     if (loadingHistory && beats.isEmpty()) {
                         Text("Loading…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -642,7 +654,42 @@ fun MonitorDetailScreen(
                     InfoRow("Max retries", monitor.json.num("maxretries").toString())
                     InfoRow("Timeout", "${monitor.json.num("timeout", 48)}s")
                     InfoRow("Upside down", if (monitor.json.bool("upsideDown")) "Yes" else "No")
-                    InfoRow("Created", monitor.json.str("createdDate"))
+                    val createdDate = monitor.json.str("createdDate")
+                    if (createdDate.isNotBlank()) InfoRow("Created", createdDate)
+                }
+            }
+        }
+        if (monitor.type == "group") {
+            val children = monitors.filter { it.parent == monitor.id }
+            item {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    KumaCard {
+                        Text("Monitors in this group", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(6.dp))
+                        if (children.isEmpty()) {
+                            Text(
+                                "No monitors in this group.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        children.forEach { child ->
+                            val childStatus = statusForMonitor(child, liveBeats[child.id])
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                StatusDot(childStatus, 8)
+                                Spacer(Modifier.width(8.dp))
+                                Text(child.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    if (!child.active) "Paused" else statusLabel(childStatus),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor(childStatus),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -685,12 +732,12 @@ fun MonitorDetailScreen(
                     try {
                         if (what == "events") {
                             repository.clearEvents(monitor.id)
+                            history = runCatching { repository.getMonitorBeats(monitor.id, historyHours) }.getOrDefault(history)
                         } else {
                             repository.clearHeartbeats(monitor.id)
                             history = emptyList()
                             chart = emptyList()
                         }
-                        repository.refreshAll()
                     } catch (e: Exception) {
                         error = e.message ?: "Action failed"
                     }

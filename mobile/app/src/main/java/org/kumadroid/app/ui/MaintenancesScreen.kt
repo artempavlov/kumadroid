@@ -211,12 +211,16 @@ private fun MaintenanceCard(
     }
 }
 
-private fun maintenanceBadge(maintenance: Maintenance): Pair<Int, String> {
+internal fun maintenanceBadge(maintenance: Maintenance): Pair<Int, String> {
     if (!maintenance.active) return -1 to "Paused"
     return when (maintenance.status.lowercase()) {
-        "under-maintenance", "in-progress" -> KumaStatus.MAINTENANCE to "In progress"
+        "under-maintenance" -> KumaStatus.MAINTENANCE to "Active"
+        "in-progress" -> KumaStatus.MAINTENANCE to "In progress"
         "scheduled" -> KumaStatus.PENDING to "Scheduled"
-        else -> KumaStatus.MAINTENANCE to "Active"
+        "ended" -> -1 to "Ended"
+        "unknown" -> -1 to "Unknown"
+        "inactive" -> -1 to "Paused"
+        else -> -1 to "Unknown"
     }
 }
 

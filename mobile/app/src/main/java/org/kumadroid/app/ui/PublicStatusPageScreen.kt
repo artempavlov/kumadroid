@@ -1,6 +1,10 @@
 package org.kumadroid.app.ui
 
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,10 +41,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,6 +74,7 @@ fun PublicStatusPageScreen(
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var refreshSeconds by remember { mutableIntStateOf(30) }
+    var logoBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     val scope = rememberCoroutineScope()
 
     suspend fun load(first: Boolean) {
@@ -119,6 +130,26 @@ fun PublicStatusPageScreen(
             return@Column
         }
         val config = page.optJSONObject("config") ?: JSONObject()
+        val icon = config.str("icon")
+        LaunchedEffect(icon) {
+            logoBitmap = if (icon.isBlank() || icon.substringBefore('?').endsWith(".svg", ignoreCase = true)) {
+                null
+            } else {
+                try {
+                    val bytes = if (icon.startsWith("data:image")) {
+                        val comma = icon.indexOf(',')
+                        if (comma < 0) null else Base64.decode(icon.substring(comma + 1), Base64.DEFAULT)
+                    } else {
+                        repository.fetchImage(icon)
+                    }
+                    if (bytes == null) null else withContext(Dispatchers.IO) {
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }
+                } catch (e: Exception) {
+                    null
+                }
+            }
+        }
         val groups = page.optJSONArray("publicGroupList") ?: JSONArray()
         val incidents = page.optJSONArray("incidents") ?: JSONArray()
         val maintenance = page.optJSONArray("maintenanceList") ?: JSONArray()
@@ -176,16 +207,25 @@ fun PublicStatusPageScreen(
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(54.dp).clip(RoundedCornerShape(14.dp)).background(KumaColors.Brand),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                config.str("title", "K").take(1).uppercase(),
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = Color(0xFF07240F),
-                                fontWeight = FontWeight.Bold,
+                        if (logoBitmap != null) {
+                            Image(
+                                bitmap = logoBitmap!!,
+                                contentDescription = "Status page logo",
+                                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(14.dp)),
+                                contentScale = ContentScale.Crop,
                             )
+                        } else {
+                            Box(
+                                Modifier.size(54.dp).clip(RoundedCornerShape(14.dp)).background(KumaColors.Brand),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    config.str("title", "K").take(1).uppercase(),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = Color(0xFF07240F),
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
@@ -303,6 +343,49 @@ fun PublicStatusPageScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
+                                        if (config.bool("showTags")) {
+                                            val tags = monitor.optJSONArray("tags")
+                                            if (tags != null && tags.length() > 0) {
+                                                Spacer(Modifier.height(4.dp))
+                                                Row(
+                                                    Modifier.horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    for (t in 0 until tags.length()) {
+                                                        val tag = tags.optJSONObject(t) ?: continue
+                                                        val value = tag.str("value")
+                                                        val name = tag.str("name", "tag")
+                                                        TagPill(
+                                                            if (value.isNotBlank()) "$name: $value" else name,
+                                                            tag.str("color", "#4b5563"),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (config.bool("showCertificateExpiry")) {
+                                            val daysValue = monitor.opt("certExpiryDaysRemaining")
+                                            val validCert = monitor.optBoolean("validCert", true)
+                                            if (daysValue is Number || monitor.has("validCert")) {
+                                                val certMessage = when {
+                                                    !validCert -> "Certificate invalid"
+                                                    daysValue is Number && daysValue.toInt() < 0 -> "Certificate expired"
+                                                    daysValue is Number && daysValue.toInt() == 0 -> "Certificate expires today"
+                                                    daysValue is Number -> "Certificate expires in ${daysValue.toInt()} days"
+                                                    else -> "Certificate expiry information unavailable"
+                                                }
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(
+                                                    certMessage,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (!validCert || (daysValue is Number && daysValue.toInt() < 0)) {
+                                                        KumaColors.Down
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
                                     Text(
                                         if (uptime != null && uptime >= 0) formatPercent(uptime) else "—",
@@ -312,7 +395,8 @@ fun PublicStatusPageScreen(
                                 }
                                 if (beats.isNotEmpty()) {
                                     Spacer(Modifier.height(4.dp))
-                                    HeartbeatBars(beats, count = 36, height = 20)
+                                    val onlyLast = config.bool("showOnlyLastHeartbeat")
+                                    HeartbeatBars(beats, count = if (onlyLast) 1 else 36, height = if (onlyLast) 14 else 20)
                                 }
                             }
                         }
@@ -407,20 +491,39 @@ private fun MaintenanceNotice(item: JSONObject) {
             )
         }
         val dates = item.optJSONArray("dateRange")
-        if (dates != null && dates.length() >= 2) {
+        if (dates != null && dates.length() > 0) {
             fun dateText(index: Int): String {
+                if (index >= dates.length()) return ""
                 val value = dates.opt(index) ?: return ""
                 if (value == JSONObject.NULL) return ""
                 return value.toString().replace("T", " ").take(16)
             }
             val start = dateText(0)
             val end = dateText(1)
-            if (start.isNotBlank() || end.isNotBlank()) {
+            val range = when {
+                start.isNotBlank() && end.isNotBlank() -> "$start → $end"
+                start.isNotBlank() -> "Starts $start"
+                end.isNotBlank() -> "Ends $end"
+                else -> ""
+            }
+            if (range.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    "${start.ifBlank { "?" }} → ${end.ifBlank { "?" }}",
-                    style = MaterialTheme.typography.labelSmall,
-                )
+                Text(range, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        val times = item.optJSONArray("timeRange")
+        if (item.str("strategy") != "single" && times != null && times.length() >= 2) {
+            fun timeText(index: Int): String {
+                val value = times.optJSONObject(index) ?: return ""
+                val hours = value.num("hours", 0).toInt()
+                val minutes = value.num("minutes", 0).toInt()
+                return "%02d:%02d".format(hours, minutes)
+            }
+            val startTime = timeText(0)
+            val endTime = timeText(1)
+            if (startTime.isNotBlank() && endTime.isNotBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text("Daily $startTime – $endTime", style = MaterialTheme.typography.labelSmall)
             }
         }
     }

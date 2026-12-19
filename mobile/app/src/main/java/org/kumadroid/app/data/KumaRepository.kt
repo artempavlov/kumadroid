@@ -1,18 +1,25 @@
 package org.kumadroid.app.data
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -555,13 +562,21 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun refreshAll() {
-        val ack = socket.requestObject("getMonitorList")
-        ensureOk(ack)
-        // The server does not push these lists on every change, and a refresh
-        // action in the UI is expected to update more than the monitor cards.
-        runCatching {
-            ensureOk(socket.requestObject("getMaintenanceList"))
+        // A token login replays the full post-login snapshot: monitors,
+        // maintenances, notifications, proxies, docker hosts, remote browsers,
+        // API keys and status pages. Without a token (disableAuth) only the
+        // directly requestable lists are available.
+        val saved = token ?: prefs.getString("token", null)
+        if (!saved.isNullOrBlank()) {
+            val ack = socket.requestObject("loginByToken", saved, timeoutMs = 30_000)
+            if (!ack.bool("ok")) {
+                throw KumaException(friendlyServerMessage(ack.opt("msg"), "Refresh failed"))
+            }
+            loadTags()
+            return
         }
+        ensureOk(socket.requestObject("getMonitorList"))
+        runCatching { ensureOk(socket.requestObject("getMaintenanceList")) }
         loadTags()
     }
 
@@ -630,6 +645,19 @@ class KumaRepository(private val context: Context) {
     suspend fun clearEvents(id: Long) {
         ensureOk(socket.requestObject("clearEvents", id))
         importantBeats.update { it - id }
+        // Match the server: event messages are removed and all heartbeats for
+        // this monitor lose their `important` flag without deleting history.
+        heartbeats.update { map ->
+            val existing = map[id] ?: return@update map
+            val cleared = existing.map { beat ->
+                if (!beat.important && beat.msg.isBlank()) {
+                    beat
+                } else {
+                    Beat(JSONObject(beat.json.toString()).put("important", false).put("msg", ""))
+                }
+            }
+            map + (id to cleared)
+        }
     }
 
     suspend fun clearHeartbeats(id: Long) {
@@ -637,6 +665,8 @@ class KumaRepository(private val context: Context) {
         heartbeats.update { it - id }
         importantBeats.update { it - id }
         avgPing.update { it - id }
+        certInfo.update { it - id }
+        domainInfo.update { it - id }
         uptime.update { current -> current.filterKeys { !it.startsWith("${id}_") } }
     }
 
@@ -753,17 +783,6 @@ class KumaRepository(private val context: Context) {
                     (previousSlug != null && it.slug.equals(previousSlug, ignoreCase = true))
             }
             (filtered + updated).sortedBy { it.title.lowercase() }
-        }
-    }
-
-    /** The server only sends the status page list after a fresh login, so re-authenticate quietly when possible. */
-    suspend fun refreshStatusPages() {
-        val saved = token ?: prefs.getString("token", null) ?: return
-        runCatching {
-            val ack = socket.requestObject("loginByToken", saved, timeoutMs = 20_000)
-            if (ack.bool("ok")) {
-                loggedIn.value = true
-            }
         }
     }
 
@@ -938,7 +957,7 @@ class KumaRepository(private val context: Context) {
     suspend fun testDockerHost(host: JSONObject): String {
         val ack = socket.requestObject("testDockerHost", host, timeoutMs = 60_000)
         ensureOk(ack)
-        return ack.str("msg", "Connected")
+        return ack.str("msg", "Docker host test succeeded")
     }
 
     suspend fun saveDockerHost(host: JSONObject, id: Long? = null) {
@@ -968,7 +987,7 @@ class KumaRepository(private val context: Context) {
     suspend fun testRemoteBrowser(browser: JSONObject): String {
         val ack = socket.requestObject("testRemoteBrowser", browser, timeoutMs = 60_000)
         ensureOk(ack)
-        return ack.str("msg", "Connected")
+        return ack.str("msg", "Remote browser test succeeded")
     }
 
     suspend fun getPushExample(language: String): String {
@@ -1096,17 +1115,58 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun startCloudflared(token: String) {
+        cloudflaredError.value = ""
+        cloudflaredMessage.value = ""
         socket.emit("cloudflared_start", token)
+        val started = withTimeoutOrNull(15_000) { cloudflaredRunning.first { it } }
+        if (started != true) {
+            throw KumaException(
+                cloudflaredError.value.ifBlank {
+                    cloudflaredMessage.value.ifBlank {
+                        "Cloudflare Tunnel did not start. Check the server logs."
+                    }
+                },
+            )
+        }
     }
 
     suspend fun stopCloudflared(password: String) {
-        try {
-            val ack = socket.request("cloudflared_stop", password, timeoutMs = 1_500).optJSONObject(0)
-            if (ack != null && !ack.bool("ok", true)) {
-                throw KumaException(friendlyServerMessage(ack.opt("msg"), "Could not stop cloudflared"))
+        // A successful stop never acknowledges the request; it only flips
+        // cloudflared_running to false. Errors are returned through the ack.
+        coroutineScope {
+            val requestJob = async {
+                try {
+                    val ack = socket.request("cloudflared_stop", password, timeoutMs = 20_000)
+                        .optJSONObject(0)
+                    if (ack != null && !ack.bool("ok", true)) {
+                        throw KumaException(friendlyServerMessage(ack.opt("msg"), "Could not stop cloudflared"))
+                    }
+                    Result.success(Unit)
+                } catch (e: TimeoutCancellationException) {
+                    Result.failure(KumaException("Timed out waiting for Cloudflare Tunnel to stop."))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
             }
-        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-            // A successful stop does not acknowledge; the server emits the state change instead.
+            val stateJob = async {
+                cloudflaredRunning.first { !it }
+            }
+            try {
+                val completed = withTimeoutOrNull(20_000) {
+                    select<Unit> {
+                        requestJob.onAwait { result -> result.getOrThrow() }
+                        stateJob.onAwait { Unit }
+                    }
+                }
+                if (completed == null) {
+                    throw KumaException("Timed out waiting for Cloudflare Tunnel to stop.")
+                }
+            } finally {
+                requestJob.cancel()
+                stateJob.cancel()
+            }
         }
     }
 
@@ -1116,6 +1176,6 @@ class KumaRepository(private val context: Context) {
     }
 
     private fun sortMonitors(list: List<Monitor>): List<Monitor> {
-        return list.sortedWith(compareBy<Monitor> { it.weight }.thenBy { it.name.lowercase() })
+        return list.sortedWith(compareByDescending<Monitor> { it.weight }.thenBy { it.name.lowercase() })
     }
 }

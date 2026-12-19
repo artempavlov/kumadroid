@@ -104,9 +104,20 @@ fun incidentColor(style: String): Color = when (style) {
     else -> KumaColors.Pending
 }
 
+/** Approximates Uptime Kuma's check-password-strength minimum ("Too weak" rejected): at least 6 characters and two character classes. */
+fun isStrongPassword(value: String): Boolean {
+    if (value.length < 6) return false
+    var classes = 0
+    if (value.any { it.isLowerCase() }) classes++
+    if (value.any { it.isUpperCase() }) classes++
+    if (value.any { it.isDigit() }) classes++
+    if (value.any { !it.isLetterOrDigit() }) classes++
+    return classes >= 2
+}
+
 fun statusForMonitor(monitor: Monitor, beats: List<Beat>?): Int {
-    if (monitor.json.bool("maintenance")) return KumaStatus.MAINTENANCE
     if (!monitor.active) return -1
+    if (monitor.json.bool("maintenance")) return KumaStatus.MAINTENANCE
     return beats?.lastOrNull()?.status ?: KumaStatus.PENDING
 }
 

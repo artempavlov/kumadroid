@@ -59,6 +59,11 @@ fun MonitorEventsScreen(
 
     suspend fun load(reset: Boolean) {
         loading = true
+        if (reset) {
+            beats = emptyList()
+            hasMore = false
+            offset = 0
+        }
         try {
             if (important) {
                 val next = repository.getImportantBeats(monitorId, if (reset) 0 else offset, 100)
@@ -71,6 +76,11 @@ fun MonitorEventsScreen(
             error = ""
         } catch (e: Exception) {
             error = e.message ?: "Could not load heartbeats"
+            if (reset) {
+                beats = emptyList()
+                hasMore = false
+                offset = 0
+            }
         } finally {
             loading = false
         }

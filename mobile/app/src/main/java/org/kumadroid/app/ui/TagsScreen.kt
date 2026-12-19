@@ -166,6 +166,7 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 try {
                                     if (tag == null) repository.addTag(name.trim(), value)
                                     else repository.editTag(tag.id, name.trim(), value)
+                                    repository.refreshAll()
                                     creating = false
                                     editing = null
                                 } catch (e: Exception) {
@@ -195,6 +196,7 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
             scope.launch {
                 try {
                     repository.deleteTag(tag.id)
+                    repository.refreshAll()
                     deleting = null
                 } catch (e: Exception) {
                     error = e.message ?: "Could not delete tag"

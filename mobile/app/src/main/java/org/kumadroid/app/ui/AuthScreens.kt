@@ -311,7 +311,7 @@ fun SetupScreen(repository: KumaRepository, onEditServer: () -> Unit) {
         when {
             username.isBlank() || password.isBlank() -> error = "Username and password are required."
             password != confirm -> error = "Passwords do not match."
-            password.length < 6 -> error = "Use a password with at least 6 characters."
+            !isStrongPassword(password) -> error = "Use at least 6 characters with a mix of letters, digits or symbols."
             else -> {
                 loading = true
                 error = ""
@@ -353,9 +353,9 @@ fun SetupScreen(repository: KumaRepository, onEditServer: () -> Unit) {
                 "Password",
                 password,
                 { password = it; error = "" },
-                supporting = "At least 6 characters.",
+                supporting = "At least 6 characters with a mix of character types.",
                 enabled = !loading,
-                isError = password.isNotEmpty() && password.length < 6,
+                isError = password.isNotEmpty() && !isStrongPassword(password),
                 onDone = { submit() },
             )
             PasswordField(

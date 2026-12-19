@@ -49,6 +49,8 @@ import org.kumadroid.app.data.numOr
 import org.kumadroid.app.data.str
 import org.kumadroid.app.data.stringList
 
+private data class IntCheck(val key: String, val label: String, val min: Int, val default: Int)
+
 private class MonitorForm(initial: JSONObject) {
     var json by mutableStateOf(initial)
         private set
@@ -268,12 +270,11 @@ fun MonitorEditScreen(
             return
         }
         if (type == "snmp") {
-            val snmpVersion = json.str("snmpVersion", "2c")
-            if (snmpVersion == "3" && json.str("snmpV3Username").isBlank()) {
-                saveError = "SNMPv3 username is required."
+            if (json.str("snmpVersion", "2c") == "3") {
+                saveError = "SNMPv3 is not supported by this server version. Select SNMP v1 or v2c."
                 return
             }
-            if (snmpVersion != "3" && json.str("radiusPassword").isBlank()) {
+            if (json.str("radiusPassword").isBlank()) {
                 saveError = "Community string is required."
                 return
             }
@@ -305,10 +306,54 @@ fun MonitorEditScreen(
             return arr
         }
         if (json.has("kafkaBrokersText")) {
-            payload.put("kafkaProducerBrokers", parseCsvArray(json.str("kafkaBrokersText")))
+            val brokers = parseCsvArray(json.str("kafkaBrokersText"))
+            if (type == "kafka-producer" && brokers.length() == 0) {
+                saveError = "At least one Kafka broker (host:port) is required."
+                return
+            }
+            payload.put("kafkaProducerBrokers", brokers)
         }
         if (json.has("rabbitmqNodesText")) {
-            payload.put("rabbitmqNodes", parseCsvArray(json.str("rabbitmqNodesText")))
+            val nodes = parseCsvArray(json.str("rabbitmqNodesText"))
+            if (type == "rabbitmq" && nodes.length() == 0) {
+                saveError = "At least one RabbitMQ node URL is required."
+                return
+            }
+            payload.put("rabbitmqNodes", nodes)
+        }
+        val intValues = mutableMapOf<String, Int>()
+        fun checkInt(key: String, label: String, min: Int, default: Int, max: Int = Int.MAX_VALUE): Boolean {
+            if (!json.has(key) || json.isNull(key)) {
+                intValues[key] = default
+                return true
+            }
+            val raw = json.str(key).trim()
+            val value = raw.toIntOrNull()
+            if (value == null || value < min || value > max) {
+                saveError = "$label must be a whole number between $min and $max."
+                return false
+            }
+            intValues[key] = value
+            return true
+        }
+        val intChecks = listOf(
+            IntCheck("interval", "Interval", 1, MonitorCatalog.defaultInterval(type)),
+            IntCheck("retryInterval", "Retry interval", 1, 60),
+            IntCheck("resendInterval", "Resend interval", 0, 0),
+            IntCheck("maxretries", "Max retries", 0, 0),
+            IntCheck("timeout", "Timeout", 1, MonitorCatalog.defaultTimeout(type)),
+            IntCheck("maxredirects", "Max redirects", 0, 10),
+            IntCheck("responseMaxLength", "Response max length", 0, 1024),
+            IntCheck("screenshot_delay", "Screenshot delay", 0, 0),
+            IntCheck("packetSize", "Packet size", 1, 56),
+            IntCheck("ping_count", "Ping count", 1, 5),
+            IntCheck("ping_per_request_timeout", "Per-request timeout", 0, 0),
+            IntCheck("ntpStratumThreshold", "NTP stratum threshold", 0, 5),
+            IntCheck("ntpTimeOffsetThreshold", "NTP time offset threshold", 0, 1000),
+            IntCheck("ntpRootDispersionThreshold", "NTP root dispersion threshold", 0, 500),
+        )
+        for (check in intChecks) {
+            if (!checkInt(check.key, check.label, check.min, check.default)) return
         }
         if (json.has("acceptedStatusCodesText")) {
             payload.put("accepted_statuscodes", parseCsvArray(json.str("acceptedStatusCodesText")))
@@ -316,23 +361,32 @@ fun MonitorEditScreen(
         val trimmedHeaders = json.str("headers").trim()
         payload.put("headers", trimmedHeaders)
         payload.put("notificationIDList", json.optJSONObject("notificationIDList") ?: JSONObject())
-        val port = json.str("port").toIntOrNull()?.takeIf { it > 0 }
-            ?: MonitorCatalog.defaultPort(type, json.str("subtype"))
+        val portRaw = if (json.isNull("port")) "" else json.str("port").trim()
+        val port = if (portRaw.isNotBlank()) {
+            val parsed = portRaw.toIntOrNull()
+            if (parsed == null || parsed !in 0..65535) {
+                saveError = "Port must be between 0 and 65535."
+                return
+            }
+            if (parsed == 0) MonitorCatalog.defaultPort(type, json.str("subtype")) else parsed
+        } else {
+            MonitorCatalog.defaultPort(type, json.str("subtype"))
+        }
         payload.put("port", port)
-        payload.put("interval", json.str("interval").toIntOrNull() ?: 60)
-        payload.put("retryInterval", json.str("retryInterval").toIntOrNull() ?: 60)
-        payload.put("resendInterval", json.str("resendInterval").toIntOrNull() ?: 0)
-        payload.put("maxretries", json.str("maxretries").toIntOrNull() ?: 0)
-        payload.put("timeout", json.str("timeout").toIntOrNull() ?: MonitorCatalog.defaultTimeout(type))
-        payload.put("maxredirects", json.str("maxredirects").toIntOrNull() ?: 10)
-        payload.put("responseMaxLength", json.str("responseMaxLength").toIntOrNull() ?: 1024)
-        payload.put("screenshot_delay", json.str("screenshot_delay").toIntOrNull() ?: 0)
-        payload.put("packetSize", json.str("packetSize").toIntOrNull() ?: 56)
-        payload.put("ping_count", json.str("ping_count").toIntOrNull() ?: 5)
-        payload.put("ping_per_request_timeout", json.str("ping_per_request_timeout").toIntOrNull() ?: 0)
-        payload.put("ntpStratumThreshold", json.str("ntpStratumThreshold").toIntOrNull() ?: 5)
-        payload.put("ntpTimeOffsetThreshold", json.str("ntpTimeOffsetThreshold").toIntOrNull() ?: 1000)
-        payload.put("ntpRootDispersionThreshold", json.str("ntpRootDispersionThreshold").toIntOrNull() ?: 500)
+        payload.put("interval", intValues.getValue("interval"))
+        payload.put("retryInterval", intValues.getValue("retryInterval"))
+        payload.put("resendInterval", intValues.getValue("resendInterval"))
+        payload.put("maxretries", intValues.getValue("maxretries"))
+        payload.put("timeout", intValues.getValue("timeout"))
+        payload.put("maxredirects", intValues.getValue("maxredirects"))
+        payload.put("responseMaxLength", intValues.getValue("responseMaxLength"))
+        payload.put("screenshot_delay", intValues.getValue("screenshot_delay"))
+        payload.put("packetSize", intValues.getValue("packetSize"))
+        payload.put("ping_count", intValues.getValue("ping_count"))
+        payload.put("ping_per_request_timeout", intValues.getValue("ping_per_request_timeout"))
+        payload.put("ntpStratumThreshold", intValues.getValue("ntpStratumThreshold"))
+        payload.put("ntpTimeOffsetThreshold", intValues.getValue("ntpTimeOffsetThreshold"))
+        payload.put("ntpRootDispersionThreshold", intValues.getValue("ntpRootDispersionThreshold"))
         payload.put("ping_numeric", json.bool("ping_numeric"))
         payload.put("retryOnlyOnStatusCodeFailure", json.bool("retryOnlyOnStatusCodeFailure"))
         if (type == "push" && json.str("pushToken").trim().length != 32) {
@@ -379,6 +433,7 @@ fun MonitorEditScreen(
             "includeSensitiveData", "responsecheck", "humanReadableInterval",
             "globalpingdnsresolvetypeoptions", "conditionsText", "acceptedStatusCodesText",
             "kafkaBrokersText", "rabbitmqNodesText", "hasNotifications", "isParent",
+            "snmpV3Username",
         ).forEach { payload.remove(it) }
 
         scope.launch {
@@ -397,7 +452,18 @@ fun MonitorEditScreen(
                     repository.editMonitor(payload)
                     val shouldBeActive = payload.bool("active", true)
                     if (wasActive != shouldBeActive) {
-                        if (shouldBeActive) repository.resumeMonitor(targetId) else repository.pauseMonitor(targetId)
+                        if (shouldBeActive) {
+                            val parentRaw = payload.opt("parent")
+                            val parentId = (parentRaw as? Number)?.toLong()
+                            val parent = parentId?.let { pid -> repository.monitors.value.firstOrNull { it.id == pid } }
+                            if (parent != null && parent.type == "group" && !parent.active) {
+                                repository.notify("Monitor saved. Resume its parent group to activate it.")
+                            } else {
+                                repository.resumeMonitor(targetId)
+                            }
+                        } else {
+                            repository.pauseMonitor(targetId)
+                        }
                     }
                     targetId
                 }
@@ -438,9 +504,12 @@ fun MonitorEditScreen(
         current.snapshot() != initialSnapshot || selectedTagIds.toSet() != initialTagIds
     )
     fun attemptBack() {
-        if (dirty && !saving) showDiscard = true else onBack()
+        if (saving) return
+        if (dirty) showDiscard = true else onBack()
     }
-    BackHandler(enabled = dirty && !saving) { showDiscard = true }
+    BackHandler(enabled = saving || dirty) {
+        if (!saving) showDiscard = true
+    }
 
     // A group cannot be moved under itself or one of its descendants.
     val unavailableParents = mutableSetOf<Long>()
@@ -887,19 +956,20 @@ fun MonitorEditScreen(
                 FormSection("SNMP") {
                     PickerField(
                         "Version", current.text("snmpVersion", "2c"),
-                        listOf("1" to "v1", "2c" to "v2c", "3" to "v3"),
+                        listOf("1" to "v1", "2c" to "v2c"),
                         { current.set("snmpVersion", it) },
                     )
+                    Text(
+                        "SNMPv3 is not supported by this server protocol version; use v1 or v2c.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Field("OID", current.text("snmpOid"), { current.set("snmpOid", it) }, placeholder = "1.3.6.1.2.1.1.3.0")
-                    if (current.text("snmpVersion", "2c") == "3") {
-                        Field("v3 username", current.text("snmpV3Username"), { current.set("snmpV3Username", it) })
-                    } else {
-                        PasswordField(
-                            "Community string",
-                            current.text("radiusPassword"),
-                            { current.set("radiusPassword", it) },
-                        )
-                    }
+                    PasswordField(
+                        "Community string",
+                        current.text("radiusPassword"),
+                        { current.set("radiusPassword", it) },
+                    )
                     Field("JSON query", current.text("jsonPath", "$"), { current.set("jsonPath", it) }, placeholder = "$")
                     PickerField(
                         "Operator", current.text("jsonPathOperator", "=="),

@@ -125,7 +125,7 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
                 }
             }
         }
-        if (incidents.isEmpty() && !loading) {
+        if (incidents.isEmpty() && !loading && error.isBlank()) {
             item {
                 EmptyState(
                     icon = Icons.Default.Campaign,

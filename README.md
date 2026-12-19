@@ -34,8 +34,10 @@ Download a signed APK from [GitHub Releases](https://github.com/artempavlov/kuma
   delete a monitor.
 - Create manual, one-time, recurring, or cron-based maintenance windows. Set the time window and
   time zone, select monitors and status pages, or copy an existing window.
-- Preview public status pages. Edit their groups, theme, logo URL, custom CSS, analytics, footer,
-  and domain names. Post, edit, resolve, pin, or delete incidents.
+- Preview public status pages, including monitor groups, page logo, tags, certificate expiry,
+  last-heartbeat mode, footer and one-sided maintenance dates. Edit their groups, theme, logo URL,
+  custom CSS, analytics, footer, and domain names.
+- Post, edit, resolve, pin, or delete incidents.
 - Manage tags, Docker hosts, proxies, and remote browsers. Configure notification providers and
   send test messages. Settings has sections for appearance, general preferences, data, and
   security. It also includes a reverse proxy guide and an About screen.
@@ -51,6 +53,23 @@ Oracle, PostgreSQL, Radius, and Redis.
 The fields depend on the monitor type. They include authentication, TLS, proxies, accepted status
 codes, keywords, JSON paths, DNS records, database queries, SNMP, GameDig games, and notification
 bindings.
+
+## Known limitations
+
+- The native public status page preview cannot execute a page's custom CSS or analytics scripts
+  and does not apply its theme or RSS title. It does render logo, tags, certificate expiry,
+  last-heartbeat mode, footer, one-sided maintenance dates and recurring time ranges.
+- Status pages can be edited but not unpublished from the app: Uptime Kuma 2.5.5 keeps the
+  server-side `published` value unchanged when the page is saved.
+- SNMPv3 is not supported: the Uptime Kuma 2.5.5 monitor protocol does not persist or return the
+  SNMPv3 username. The editor supports SNMP v1 and v2c.
+- Monthly maintenance supports the server's "last day of month" (`lastDay1`) option only; the
+  server does not generate rules for `lastDay2`–`lastDay4` yet.
+- Polling of non-important monitor event history is bounded by the server's period response;
+  only important events are paginated.
+- Password checks require at least 6 characters and two character classes (letters, digits or
+  symbols), matching the server's `check-password-strength` minimum. The server remains
+  authoritative and may reject an edge-case password by message.
 
 ## Requirements
 
@@ -76,9 +95,11 @@ cd mobile
 ./gradlew test lint
 ```
 
-Unit tests cover JSON normalization, monitor defaults, push-token generation, model mapping,
-and monitor-type contracts. GitHub Actions runs the same checks on pull requests and before
-publishing releases.
+Unit tests cover status/count precedence, maintenance badge labels, password and settings
+validation, JSON normalization, monitor defaults, push-token generation, model mapping, and
+monitor-type contracts. They are unit/model/helper tests; there is no instrumented or fake-server
+integration suite. GitHub Actions runs the same checks on pull requests and before publishing
+releases.
 
 ## Release
 
@@ -106,7 +127,12 @@ adb shell am start -n org.kumadroid.app/.MainActivity
 ```
 
 On first launch, enter your server URL (for example, `https://kuma.example.com`). Then sign in.
-The app accepts HTTP for local testing. Use HTTPS in production.
+The app accepts HTTP for local testing and sets `usesCleartextTraffic=true` globally so
+self-hosted LAN servers can be reached; use HTTPS in production. The server address, session
+token and certificate preference are stored in plain SharedPreferences (no password is stored).
+Anyone with device backup/root access could read them, so rely on device encryption and a
+trusted device; prefer HTTPS to protect the token in transit. `refreshAll()` re-authenticates
+with the saved token to replay the server's full post-login lists.
 
 ## Architecture
 
