@@ -78,6 +78,7 @@ fun PublicStatusPageScreen(
     var refreshing by remember { mutableStateOf(false) }
     var refreshSeconds by remember { mutableIntStateOf(30) }
     var logoBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var logoSvgHtml by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val loadMutex = remember { Mutex() }
 
@@ -136,9 +137,9 @@ fun PublicStatusPageScreen(
         val config = page.optJSONObject("config") ?: JSONObject()
         val icon = config.str("icon")
         LaunchedEffect(icon) {
-            logoBitmap = if (icon.isBlank() || icon.substringBefore('?').endsWith(".svg", ignoreCase = true)) {
-                null
-            } else {
+            logoBitmap = null
+            logoSvgHtml = null
+            if (!icon.isBlank()) {
                 try {
                     val bytes = if (icon.startsWith("data:image")) {
                         val comma = icon.indexOf(',')
@@ -146,11 +147,25 @@ fun PublicStatusPageScreen(
                     } else {
                         repository.fetchImage(icon)
                     }
-                    if (bytes == null) null else withContext(Dispatchers.IO) {
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    if (bytes != null) {
+                        if (icon.substringBefore('?').endsWith(".svg", ignoreCase = true) ||
+                            icon.startsWith("data:image/svg+xml") ||
+                            bytes.toString(Charsets.UTF_8).trimStart().startsWith("<svg")
+                        ) {
+                            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                            logoSvgHtml = "<html><body style=\"margin:0;display:flex;align-items:center;" +
+                                "justify-content:center;overflow:hidden;background:transparent\">" +
+                                "<img src=\"data:image/svg+xml;base64,$encoded\" style=\"max-width:100%;max-height:100%\"/>" +
+                                "</body></html>"
+                        } else {
+                            logoBitmap = withContext(Dispatchers.IO) {
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                            }
+                        }
                     }
-                } catch (e: Exception) {
-                    null
+                } catch (_: Exception) {
+                    logoBitmap = null
+                    logoSvgHtml = null
                 }
             }
         }
@@ -217,6 +232,24 @@ fun PublicStatusPageScreen(
                                 contentDescription = "Status page logo",
                                 modifier = Modifier.size(54.dp).clip(RoundedCornerShape(14.dp)),
                                 contentScale = ContentScale.Crop,
+                            )
+                        } else if (logoSvgHtml != null) {
+                            val svgHtml = logoSvgHtml.orEmpty()
+                            androidx.compose.ui.viewinterop.AndroidView(
+                                factory = { context ->
+                                    android.webkit.WebView(context).apply {
+                                        settings.javaScriptEnabled = false
+                                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                        loadDataWithBaseURL(null, svgHtml, "text/html", "utf-8", null)
+                                    }
+                                },
+                                update = { webView ->
+                                    if (webView.tag != svgHtml) {
+                                        webView.tag = svgHtml
+                                        webView.loadDataWithBaseURL(null, svgHtml, "text/html", "utf-8", null)
+                                    }
+                                },
+                                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(14.dp)),
                             )
                         } else {
                             Box(
@@ -369,24 +402,23 @@ fun PublicStatusPageScreen(
                                         }
                                         if (config.bool("showCertificateExpiry")) {
                                             val daysValue = monitor.opt("certExpiryDaysRemaining")
-                                            val validCert = monitor.optBoolean("validCert", false)
-                                            if (daysValue is Number) {
-                                                val days = daysValue.toInt()
+                                            val hasCertData = monitor.has("validCert") || daysValue is Number
+                                            if (hasCertData) {
+                                                val validCert = monitor.optBoolean("validCert", daysValue is Number)
+                                                val days = (daysValue as? Number)?.toInt()
                                                 val certMessage = when {
                                                     !validCert -> "Certificate invalid"
+                                                    days == null -> "Certificate expiry unknown"
                                                     days < 0 -> "Certificate expired"
                                                     days == 0 -> "Certificate expires today"
                                                     else -> "Certificate expires in $days days"
                                                 }
+                                                val good = validCert && days != null && days > 7
                                                 Spacer(Modifier.height(3.dp))
                                                 Text(
                                                     certMessage,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = if (!validCert || days < 0) {
-                                                        KumaColors.Down
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
+                                                    color = if (good) KumaColors.Up else KumaColors.Down,
                                                 )
                                             }
                                         }
@@ -526,8 +558,19 @@ private fun MaintenanceNotice(item: JSONObject) {
             val startTime = timeText(0)
             val endTime = timeText(1)
             if (startTime.isNotBlank() && endTime.isNotBlank()) {
+                val strategy = item.str("strategy")
+                val prefix = when (strategy) {
+                    "recurring-weekday" -> "Weekly"
+                    "recurring-day-of-month" -> "Monthly"
+                    "recurring-interval" -> {
+                        val days = item.num("intervalDay", 1).toInt()
+                        if (days <= 1) "Daily" else "Every $days days"
+                    }
+                    "cron" -> "Scheduled"
+                    else -> "Scheduled"
+                }
                 Spacer(Modifier.height(3.dp))
-                Text("Daily $startTime – $endTime", style = MaterialTheme.typography.labelSmall)
+                Text("$prefix $startTime – $endTime", style = MaterialTheme.typography.labelSmall)
             }
         }
     }

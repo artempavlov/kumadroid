@@ -263,6 +263,31 @@ private val notificationTypeLabels = mapOf(
     "ZohoCliq" to "Zoho Cliq",
 )
 
+internal fun normalizeNotificationNumbers(raw: JSONObject, numericKeys: Set<String>): JSONObject {
+    val out = JSONObject(raw.toString())
+    numericKeys.forEach { key ->
+        val value = out.opt(key) ?: return@forEach
+        if (value == JSONObject.NULL) {
+            out.remove(key)
+        } else if (value is String) {
+            val text = value.trim()
+            if (text.isEmpty() || text == "-") out.remove(key)
+            else text.toIntOrNull()?.let { out.put(key, it) }
+        }
+    }
+    return out
+}
+
+private fun snapshotConfigFor(raw: JSONObject, fields: List<NotificationField>, normalize: Boolean): JSONObject {
+    val out = if (normalize) {
+        normalizeNotificationNumbers(raw, fields.filter { it.numeric }.map { it.key }.toSet())
+    } else {
+        JSONObject(raw.toString())
+    }
+    listOf("type", "name", "active", "isDefault", "applyExisting").forEach { out.remove(it) }
+    return out
+}
+
 internal fun notificationTypeLabel(type: String): String {
     if (type.isBlank()) return "Unknown provider"
     notificationTypeLabels[type]?.let { return it }
@@ -473,8 +498,14 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
 
     fun stateKey(): String {
         val configKey = try {
-            val parsed = if (rawMode) JSONObject(rawText) else currentConfig()
-            listOf("type", "name", "active", "isDefault", "applyExisting").forEach { parsed.remove(it) }
+            val parsed = if (rawMode) {
+                JSONObject(rawText)
+            } else {
+                snapshotConfigFor(JSONObject(config.toString()), fields, normalize = true)
+            }
+            if (rawMode) {
+                listOf("type", "name", "active", "isDefault", "applyExisting").forEach { parsed.remove(it) }
+            }
             parsed.toString()
         } catch (_: Exception) {
             if (rawMode) rawText else config.toString()
@@ -490,12 +521,15 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
     }
 
     val initialSnapshot = remember(draft) {
-        val initialConfig = JSONObject(initial.toString())
-        listOf("type", "name", "active", "isDefault", "applyExisting").forEach {
-            initialConfig.remove(it)
-        }
+        val initialType = initial.str("type", "telegram")
+        val initialFields = notificationFields[initialType].orEmpty()
+        val initialConfig = snapshotConfigFor(
+            JSONObject(initial.toString()),
+            initialFields,
+            normalize = initialFields.isNotEmpty(),
+        )
         listOf(
-            initial.str("type", "telegram"),
+            initialType,
             initial.str("name"),
             initial.bool("active", true).toString(),
             initial.bool("isDefault").toString(),
@@ -633,6 +667,9 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
                                 JSONObject(config.toString())
                             }
                             if (nextConfig != null) {
+                                val oldFieldKeys = notificationFields[type].orEmpty().map { it.key }.toSet()
+                                val newFieldKeys = notificationFields[newType].orEmpty().map { it.key }.toSet()
+                                (oldFieldKeys - newFieldKeys).forEach { nextConfig.remove(it) }
                                 type = newType
                                 nextConfig.put("type", newType)
                                 config = nextConfig

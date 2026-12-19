@@ -314,7 +314,11 @@ private fun IncidentCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StatusPill(if (active) 2 else 1, if (active) "Active" else "Resolved")
+                    StatusPill(
+                        if (active) 2 else 1,
+                        if (active) "Active" else "Resolved",
+                        tint = if (active) KumaColors.Down else KumaColors.Up,
+                    )
                     Box(
                         Modifier.size(8.dp).clip(CircleShape).background(color),
                     )

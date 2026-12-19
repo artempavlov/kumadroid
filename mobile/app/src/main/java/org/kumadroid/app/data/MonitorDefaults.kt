@@ -89,7 +89,11 @@ object MonitorCatalog {
         "snmp" -> 161
         "ntp" -> 123
         "sftp" -> 22
-        "globalping" -> if (subtype == "ping") 80 else 0
+        "globalping" -> when (subtype?.lowercase()) {
+            "ping" -> 80
+            "dns" -> 53
+            else -> 0
+        }
         else -> 0
     }
 
@@ -109,7 +113,10 @@ object MonitorCatalog {
         put("parent", JSONObject.NULL)
         put("url", if (type == "websocket-upgrade") "wss://" else "https://")
         put("hostname", "")
-        put("port", defaultPort(type, "http"))
+        put(
+            "port",
+            if (type == "globalping") defaultPort(type, "ping") else defaultPort(type, "http"),
+        )
         put("method", "GET")
         put("body", "")
         put("headers", "")
@@ -153,8 +160,8 @@ object MonitorCatalog {
         put("dns_resolve_server", "")
         put("ipFamily", JSONObject.NULL)
         put("location", "world")
-        put("subtype", "http")
-        put("protocol", JSONObject.NULL)
+        put("subtype", if (type == "globalping") "ping" else "http")
+        put("protocol", if (type == "globalping") "ICMP" else JSONObject.NULL)
         put("docker_container", "")
         put("docker_host", JSONObject.NULL)
         put("system_service_name", "")
@@ -194,9 +201,9 @@ object MonitorCatalog {
         put("ntpTimeOffsetThreshold", 1000)
         put("ntpRootDispersionThreshold", 500)
         put("packetSize", 56)
-        put("ping_count", 5)
-        put("ping_numeric", false)
-        put("ping_per_request_timeout", 0)
+        put("ping_count", 3)
+        put("ping_numeric", true)
+        put("ping_per_request_timeout", 2)
         // NTP servers may rate-limit frequent queries, so the web UI uses 5 minutes.
         put("interval", if (type == "ntp") 300 else 60)
         put("retryInterval", 60)

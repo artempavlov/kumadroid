@@ -93,8 +93,8 @@ fun StatusPageEditScreen(
     repository: KumaRepository,
     slug: String,
     onBack: () -> Unit,
-    onPreview: () -> Unit,
-    onIncidents: () -> Unit,
+    onPreview: (String) -> Unit,
+    onIncidents: (String) -> Unit,
 ) {
     val monitors by repository.monitors.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -212,7 +212,8 @@ fun StatusPageEditScreen(
         title = config.str("title")
         slugValue = config.str("slug", slug)
         description = config.str("description")
-        logo = config.str("icon")
+        val configuredIcon = config.str("icon")
+        logo = if (configuredIcon.isBlank() || configuredIcon.substringBefore('?') == "/icon.svg") "" else configuredIcon
         theme = config.str("theme", "auto")
         autoRefresh = config.num("autoRefreshInterval", 300).toString()
         showTags = config.bool("showTags")
@@ -371,8 +372,9 @@ fun StatusPageEditScreen(
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp)) {
         item {
             TopBar("Edit status page", subtitle = "/$slug", onBack = { attemptBack() }) {
-                IconButton(onClick = onPreview) { Icon(Icons.Default.Visibility, contentDescription = "Preview") }
-                IconButton(onClick = onIncidents) { Icon(Icons.Default.Report, contentDescription = "Incidents") }
+                val routeSlug = slugValue.trim().lowercase().ifBlank { slug }
+                IconButton(onClick = { onPreview(routeSlug) }) { Icon(Icons.Default.Visibility, contentDescription = "Preview") }
+                IconButton(onClick = { onIncidents(routeSlug) }) { Icon(Icons.Default.Report, contentDescription = "Incidents") }
                 TextButton(onClick = { save() }, enabled = !saving && groupsLoaded) {
                     Text(if (saving) "Saving…" else "Save", color = KumaColors.Brand, fontWeight = FontWeight.Bold)
                 }

@@ -90,6 +90,7 @@ fun DashboardScreen(
     onOpenTags: () -> Unit,
 ) {
     val monitors by repository.monitors.collectAsStateWithLifecycle()
+    val dockerHosts by repository.dockerHosts.collectAsStateWithLifecycle()
     val heartbeats by repository.heartbeats.collectAsStateWithLifecycle()
     val serverInfo by repository.serverInfo.collectAsStateWithLifecycle()
     val barStyle by repository.heartbeatBarStyle.collectAsStateWithLifecycle()
@@ -116,7 +117,7 @@ fun DashboardScreen(
     val needle = query.trim().lowercase()
     fun matchesQuery(monitor: Monitor): Boolean = needle.isEmpty() ||
         monitor.name.lowercase().contains(needle) ||
-        monitor.displayTarget().lowercase().contains(needle) ||
+        monitor.displayTarget(dockerHosts).lowercase().contains(needle) ||
         monitor.type.lowercase().contains(needle) ||
         monitor.tags.any { it.name.lowercase().contains(needle) || it.value.lowercase().contains(needle) }
     fun matchesFilter(monitor: Monitor): Boolean {
@@ -311,6 +312,24 @@ fun DashboardScreen(
                         showBars = barStyle != "none",
                         onOpen = onOpenMonitor,
                         onEdit = onEditMonitor,
+                        onTogglePause = { id ->
+                            if (!actionBusy) {
+                                actionBusy = true
+                                error = ""
+                                scope.launch {
+                                    try {
+                                        val target = monitors.firstOrNull { it.id == id } ?: return@launch
+                                        if (target.active) repository.pauseMonitor(id) else repository.resumeMonitor(id)
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "Action failed"
+                                    } finally {
+                                        actionBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        dockerHosts = dockerHosts,
+                        actionBusy = actionBusy,
                     )
                 } else {
                     MonitorCard(
@@ -318,6 +337,7 @@ fun DashboardScreen(
                         beats = heartbeats[monitor.id].orEmpty(),
                         barStyle = barStyle,
                         elapsedStyle = elapsedStyle,
+                        dockerHosts = dockerHosts,
                         onOpen = { onOpenMonitor(monitor.id) },
                         onEdit = { onEditMonitor(monitor.id) },
                         onTogglePause = {
@@ -375,6 +395,7 @@ private fun MonitorCard(
     beats: List<Beat>,
     barStyle: String,
     elapsedStyle: String,
+    dockerHosts: List<org.json.JSONObject>,
     onOpen: () -> Unit,
     onEdit: () -> Unit,
     onTogglePause: () -> Unit,
@@ -393,9 +414,9 @@ private fun MonitorCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (monitor.displayTarget().isNotBlank()) {
+                if (monitor.displayTarget(dockerHosts).isNotBlank()) {
                     Text(
-                        monitor.displayTarget(),
+                        monitor.displayTarget(dockerHosts),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -482,6 +503,9 @@ private fun GroupCard(
     showBars: Boolean,
     onOpen: (Long) -> Unit,
     onEdit: (Long) -> Unit,
+    onTogglePause: (Long) -> Unit,
+    dockerHosts: List<org.json.JSONObject>,
+    actionBusy: Boolean,
 ) {
     val children = childrenByParent[monitor.id].orEmpty().filter { it.id in visibleIds }
     val totalChecks = descendantCheckCount(monitor.id, childrenByParent)
@@ -493,16 +517,36 @@ private fun GroupCard(
             Icon(
                 androidx.compose.material.icons.Icons.Default.Folder,
                 contentDescription = null,
-                tint = KumaColors.Brand,
+                tint = if (monitor.active) KumaColors.Brand else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 Text(monitor.name, style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "$totalChecks ${if (totalChecks == 1) "monitor" else "monitors"}",
+                    buildString {
+                        append("$totalChecks ${if (totalChecks == 1) "monitor" else "monitors"}")
+                        if (!monitor.active) {
+                            append(" · ")
+                            append(if (monitor.parentInactive) "Parent group paused" else "Paused")
+                        }
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(
+                onClick = { onTogglePause(monitor.id) },
+                enabled = !monitor.parentInactive && !actionBusy,
+            ) {
+                Icon(
+                    if (monitor.active) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = when {
+                        monitor.parentInactive -> "Parent group paused"
+                        monitor.active -> "Pause group"
+                        else -> "Resume group"
+                    },
+                    modifier = Modifier.size(18.dp),
                 )
             }
             IconButton(onClick = { onEdit(monitor.id) }) {
@@ -526,6 +570,9 @@ private fun GroupCard(
                 heartbeats = heartbeats,
                 showBars = showBars,
                 onOpen = onOpen,
+                onTogglePause = onTogglePause,
+                dockerHosts = dockerHosts,
+                actionBusy = actionBusy,
                 ancestors = setOf(monitor.id),
             )
         }
@@ -541,6 +588,9 @@ private fun MonitorTreeRow(
     heartbeats: Map<Long, List<Beat>>,
     showBars: Boolean,
     onOpen: (Long) -> Unit,
+    onTogglePause: (Long) -> Unit,
+    dockerHosts: List<org.json.JSONObject>,
+    actionBusy: Boolean,
     ancestors: Set<Long> = emptySet(),
 ) {
     if (monitor.id !in visibleIds || monitor.id in ancestors) return
@@ -564,15 +614,34 @@ private fun MonitorTreeRow(
             Column(Modifier.weight(1f)) {
                 Text(monitor.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    "$childChecks ${if (childChecks == 1) "monitor" else "monitors"}",
+                    buildString {
+                        append("$childChecks ${if (childChecks == 1) "monitor" else "monitors"}")
+                        if (!monitor.active) append(if (monitor.parentInactive) " · Parent paused" else " · Paused")
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(
+                onClick = { onTogglePause(monitor.id) },
+                enabled = !monitor.parentInactive && !actionBusy,
+            ) {
+                Icon(
+                    if (monitor.active) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (monitor.active) "Pause group" else "Resume group",
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }
         val nextAncestors = ancestors + monitor.id
         childrenByParent[monitor.id].orEmpty().forEach { child ->
-            MonitorTreeRow(child, depth + 1, childrenByParent, visibleIds, heartbeats, showBars, onOpen, nextAncestors)
+            MonitorTreeRow(
+                child, depth + 1, childrenByParent, visibleIds, heartbeats, showBars, onOpen,
+                onTogglePause = onTogglePause,
+                dockerHosts = dockerHosts,
+                actionBusy = actionBusy,
+                ancestors = nextAncestors,
+            )
         }
         return
     }
@@ -588,7 +657,7 @@ private fun MonitorTreeRow(
         Column(Modifier.weight(1f)) {
             Text(monitor.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                monitor.displayTarget(),
+                monitor.displayTarget(dockerHosts),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

@@ -43,6 +43,8 @@ import org.json.JSONObject
 import org.kumadroid.app.data.KumaRepository
 import org.kumadroid.app.data.MonitorCatalog
 import org.kumadroid.app.data.MonitorTag
+import org.kumadroid.app.data.switchMonitorType
+import org.kumadroid.app.data.validateMonitorInput
 import org.kumadroid.app.data.MonitorCatalog.draft
 import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.long
@@ -150,6 +152,8 @@ fun MonitorEditScreen(
     var saveError by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var selectedTagIds by remember { mutableStateOf<List<Long>>(emptyList()) }
+    var tagValues by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    var activeTouched by remember { mutableStateOf(false) }
     var oldTags by remember { mutableStateOf<List<MonitorTag>>(emptyList()) }
     var createdMonitorId by rememberSaveable { mutableStateOf<Long?>(null) }
     var gameOptions by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
@@ -168,6 +172,18 @@ fun MonitorEditScreen(
             val type = existing?.str("type") ?: "http"
             val base = draft(type, existing)
             if (existing == null && parentId != null) base.put("parent", parentId)
+            if (existing == null && cloneFromId == null) {
+                proxies.firstOrNull { it.bool("default") }?.let { proxy ->
+                    val id = proxy.long("id")
+                    if (id > 0) base.put("proxyId", id)
+                }
+                val defaults = JSONObject()
+                notifications.filter { it.bool("isDefault") }.forEach { notification ->
+                    val id = notification.long("id")
+                    if (id > 0) defaults.put(id.toString(), true)
+                }
+                if (defaults.length() > 0) base.put("notificationIDList", defaults)
+            }
             if (existing != null && cloneFromId != null) {
                 base.put("name", "Clone of ${existing.str("name")}")
                 base.remove("id")
@@ -180,10 +196,9 @@ fun MonitorEditScreen(
                 base.remove("screenshot")
                 if (type == "push") base.remove("pushToken")
             }
-            // getMonitor() reports the effective active state. When an ancestor
-            // is paused, forceInactive hides this monitor's own switch value;
-            // treat it as enabled so moving it to an active parent resumes it.
-            if (existing?.bool("forceInactive") == true) base.put("active", true)
+            // getMonitor() reports the effective active state. Keep it as-is:
+            // forceInactive means the switch is temporarily ineffective, not
+            // that this monitor was individually enabled.
             base.remove("forceInactive")
             if (type == "push" && base.str("pushToken").isBlank()) {
                 base.put("pushToken", MonitorCatalog.newPushToken())
@@ -199,6 +214,7 @@ fun MonitorEditScreen(
             }
             oldTags = parsedTags
             selectedTagIds = parsedTags.map { it.id }
+            tagValues = parsedTags.associate { it.id to it.value }
         } catch (e: Exception) {
             loadingError = e.message ?: "Could not load monitor"
         }
@@ -221,15 +237,7 @@ fun MonitorEditScreen(
 
     fun changeType(newType: String) {
         if (newType == current.text("type")) return
-        val old = current.json
-        val fresh = MonitorCatalog.defaultFor(newType)
-        val keys = fresh.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            if (key != "type" && old.has(key)) fresh.put(key, old.get(key))
-        }
-        if (newType == "push") fresh.put("pushToken", MonitorCatalog.newPushToken())
-        current.replace(fresh)
+        current.replace(switchMonitorType(current.json, newType))
     }
 
     fun save() {
@@ -260,7 +268,7 @@ fun MonitorEditScreen(
                 return
             }
             if (type == "globalping") {
-                val subtype = json.str("subtype", "http")
+                val subtype = json.str("subtype", "ping")
                 if (subtype == "http" && blankUrl) {
                     saveError = "A URL is required."
                     return
@@ -283,19 +291,9 @@ fun MonitorEditScreen(
             saveError = "Process name is required."
             return
         }
-        if (type == "snmp") {
-            if (json.str("snmpVersion", "2c") == "3") {
-                saveError = "SNMPv3 is not supported by this server version. Select SNMP v1 or v2c."
-                return
-            }
-            if (json.str("radiusPassword").isBlank()) {
-                saveError = "Community string is required."
-                return
-            }
-            if (json.str("snmpOid").isBlank()) {
-                saveError = "SNMP OID is required."
-                return
-            }
+        if (type == "snmp" && json.str("snmpOid").isBlank()) {
+            saveError = "SNMP OID is required."
+            return
         }
         if (type == "sftp" && json.str("sshAuthMethod", "password") == "privateKey" && json.str("sshPrivateKey").isBlank()) {
             saveError = "SSH private key is required."
@@ -368,8 +366,8 @@ fun MonitorEditScreen(
             IntCheck("responseMaxLength", "Response max length", 0, 1024),
             IntCheck("screenshot_delay", "Screenshot delay", 0, 0),
             IntCheck("packetSize", "Packet size", 1, 56),
-            IntCheck("ping_count", "Ping count", 1, 5),
-            IntCheck("ping_per_request_timeout", "Per-request timeout", 0, 0),
+            IntCheck("ping_count", "Ping count", 1, 3),
+            IntCheck("ping_per_request_timeout", "Per-request timeout", 0, 2),
             IntCheck("ntpStratumThreshold", "NTP stratum threshold", 0, 5),
             IntCheck("ntpTimeOffsetThreshold", "NTP time offset threshold", 0, 1000),
             IntCheck("ntpRootDispersionThreshold", "NTP root dispersion threshold", 0, 500),
@@ -380,8 +378,7 @@ fun MonitorEditScreen(
         if (json.has("acceptedStatusCodesText")) {
             payload.put("accepted_statuscodes", parseCsvArray(json.str("acceptedStatusCodesText")))
         }
-        val trimmedHeaders = json.str("headers").trim()
-        payload.put("headers", trimmedHeaders)
+        payload.put("headers", json.str("headers"))
         payload.put("notificationIDList", json.optJSONObject("notificationIDList") ?: JSONObject())
         val portRaw = if (json.isNull("port")) "" else json.str("port").trim()
         val port = if (portRaw.isNotBlank()) {
@@ -455,8 +452,12 @@ fun MonitorEditScreen(
             "includeSensitiveData", "responsecheck", "humanReadableInterval",
             "globalpingdnsresolvetypeoptions", "conditionsText", "acceptedStatusCodesText",
             "kafkaBrokersText", "rabbitmqNodesText", "hasNotifications", "isParent",
-            "snmpV3Username",
         ).forEach { payload.remove(it) }
+        val validationError = validateMonitorInput(payload)
+        if (validationError != null) {
+            saveError = validationError
+            return
+        }
 
         saving = true
         scope.launch {
@@ -468,26 +469,16 @@ fun MonitorEditScreen(
                 val id = if (targetId == null) {
                     repository.addMonitor(payload).also { createdMonitorId = it }
                 } else {
-                    // Uptime Kuma's editMonitor ignores the `active` flag. Apply it
-                    // through the dedicated pause/resume events after the edit succeeds.
-                    val original = repository.monitors.value.firstOrNull { it.id == targetId }
-                    val targetParentId = (payload.opt("parent") as? Number)?.toLong()
-                    val targetParent = targetParentId?.let { pid ->
-                        repository.monitors.value.firstOrNull { it.id == pid }
-                    }
-                    val targetParentPaused =
-                        targetParent?.let { it.type == "group" && !it.active } == true
+                    // Uptime Kuma's editMonitor ignores the `active` flag. Only
+                    // apply pause/resume when the user explicitly changes this
+                    // monitor's own Active switch; never infer it from the
+                    // effective/parent-paused value.
                     payload.put("id", targetId)
                     repository.editMonitor(payload)
-                    val shouldBeActive = payload.bool("active", true)
-                    if (!targetParentPaused && original != null) {
-                        // When the original parent was paused, its effective
-                        // `active` was false regardless of this monitor's own
-                        // switch. Moving to an active destination means resume.
-                        val wasOwnActive = if (original.parentInactive) true else original.active
-                        if (shouldBeActive && (!wasOwnActive || original.parentInactive)) {
+                    if (activeTouched) {
+                        if (payload.bool("active", true)) {
                             repository.resumeMonitor(targetId)
-                        } else if (!shouldBeActive && wasOwnActive) {
+                        } else {
                             repository.pauseMonitor(targetId)
                         }
                     }
@@ -497,6 +488,7 @@ fun MonitorEditScreen(
                 val newTags = selectedTagIds.mapNotNull { tagId ->
                     val existingTag = oldTags.firstOrNull { it.id == tagId }
                     val catalogTag = tags.firstOrNull { it.id == tagId }
+                    val value = tagValues[tagId] ?: existingTag?.value ?: ""
                     when {
                         catalogTag != null -> MonitorTag(
                             JSONObject()
@@ -504,9 +496,11 @@ fun MonitorEditScreen(
                                 .put("tag_id", catalogTag.id)
                                 .put("name", catalogTag.name)
                                 .put("color", catalogTag.color)
-                                .put("value", existingTag?.value ?: ""),
+                                .put("value", value),
                         )
-                        existingTag != null -> existingTag
+                        existingTag != null -> MonitorTag(
+                            JSONObject(existingTag.json.toString()).put("value", value),
+                        )
                         else -> null
                     }
                 }
@@ -535,8 +529,12 @@ fun MonitorEditScreen(
     val parentPaused = selectedParent?.let { it.type == "group" && !it.active } == true
     val formRevision = current.revision
     val initialTagIds = remember(oldTags) { oldTags.map { it.id }.toSet() }
+    val tagDirty = selectedTagIds.toSet() != initialTagIds || selectedTagIds.any { tagId ->
+        val saved = oldTags.firstOrNull { it.id == tagId }?.value ?: ""
+        (tagValues[tagId] ?: "") != saved
+    }
     val dirty = initialSnapshot != null && (
-        current.snapshot() != initialSnapshot || selectedTagIds.toSet() != initialTagIds
+        current.snapshot() != initialSnapshot || tagDirty
     )
     fun attemptBack() {
         if (saving) return
@@ -645,26 +643,39 @@ fun MonitorEditScreen(
                     }
                     type == "globalping" -> {
                         PickerField(
-                            "Subtype", current.text("subtype", "http"),
+                            "Subtype", current.text("subtype", "ping"),
                             listOf("http", "ping", "dns").map { it to it.uppercase() },
-                            {
-                                current.set("subtype", it)
-                                current.set(
-                                    "protocol",
-                                    when (it) {
-                                        "ping" -> "ICMP"
-                                        "dns" -> "UDP"
-                                        else -> JSONObject.NULL
-                                    },
-                                )
-                                current.set("port", MonitorCatalog.defaultPort("globalping", it))
+                            { newSubtype ->
+                                val oldSubtype = current.text("subtype", "ping")
+                                if (oldSubtype != newSubtype) {
+                                    val oldPort = current.text("port").trim().toIntOrNull()
+                                    val oldDefault = MonitorCatalog.defaultPort("globalping", oldSubtype)
+                                    current.set("subtype", newSubtype)
+                                    current.set(
+                                        "protocol",
+                                        when (newSubtype) {
+                                            "ping" -> "ICMP"
+                                            "dns" -> "UDP"
+                                            else -> JSONObject.NULL
+                                        },
+                                    )
+                                    if (oldPort == null || oldPort == 0 || oldPort == oldDefault) {
+                                        current.set("port", MonitorCatalog.defaultPort("globalping", newSubtype))
+                                    }
+                                }
                             },
                         )
-                        if (current.text("subtype", "http") == "http") {
+                        if (current.text("subtype", "ping") == "http") {
                             Field("URL", current.text("url"), { current.set("url", it) }, keyboardType = KeyboardType.Uri)
                         } else {
                             Field("Hostname", current.text("hostname"), { current.set("hostname", it) })
                         }
+                        Field(
+                            "Port",
+                            current.text("port"),
+                            { current.set("port", it.filter(Char::isDigit)) },
+                            keyboardType = KeyboardType.Number,
+                        )
                         Field("Location", current.text("location", "world"), { current.set("location", it) }, supporting = "Globalping region, for example world, Europe, Germany.")
                         PickerField(
                             "IP family",
@@ -767,13 +778,15 @@ fun MonitorEditScreen(
                 SwitchRow(
                     "Active",
                     current.bool("active", true),
-                    { current.set("active", it) },
+                    {
+                        current.set("active", it)
+                        activeTouched = true
+                    },
                     subtitle = if (parentPaused) {
-                        "The parent group is paused. Resume it before changing this monitor."
+                        "The parent group is paused. This sets this monitor's own state and takes effect when the group resumes."
                     } else {
                         null
                     },
-                    enabled = !parentPaused,
                 )
             }
         }
@@ -1001,20 +1014,19 @@ fun MonitorEditScreen(
                 FormSection("SNMP") {
                     PickerField(
                         "Version", current.text("snmpVersion", "2c"),
-                        listOf("1" to "v1", "2c" to "v2c"),
+                        listOf("1" to "v1", "2c" to "v2c", "3" to "v3"),
                         { current.set("snmpVersion", it) },
                     )
-                    Text(
-                        "SNMPv3 is not supported by this server protocol version; use v1 or v2c.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     Field("OID", current.text("snmpOid"), { current.set("snmpOid", it) }, placeholder = "1.3.6.1.2.1.1.3.0")
-                    PasswordField(
-                        "Community string",
-                        current.text("radiusPassword"),
-                        { current.set("radiusPassword", it) },
-                    )
+                    if (current.text("snmpVersion", "2c") == "3") {
+                        Field("SNMPv3 username", current.text("snmpV3Username"), { current.set("snmpV3Username", it) })
+                    } else {
+                        PasswordField(
+                            "Community string",
+                            current.text("radiusPassword"),
+                            { current.set("radiusPassword", it) },
+                        )
+                    }
                     Field("JSON query", current.text("jsonPath", "$"), { current.set("jsonPath", it) }, placeholder = "$")
                     PickerField(
                         "Operator", current.text("jsonPathOperator", "=="),
@@ -1213,6 +1225,15 @@ fun MonitorEditScreen(
                                 }
                             }
                         }
+                    }
+                    selectedTagIds.forEach { tagId ->
+                        val tag = tags.firstOrNull { it.id == tagId } ?: return@forEach
+                        Field(
+                            "${tag.name} value",
+                            tagValues[tagId].orEmpty(),
+                            { value -> tagValues = tagValues + (tagId to value) },
+                            supporting = "Optional value shown with this tag on public status pages.",
+                        )
                     }
                 }
             }

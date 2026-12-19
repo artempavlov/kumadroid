@@ -113,8 +113,13 @@ private fun KumaApp(repository: KumaRepository) {
     val statusMessage by repository.statusMessage.collectAsStateWithLifecycle()
     val loggedIn by repository.loggedIn.collectAsStateWithLifecycle()
     val needSetup by repository.needSetup.collectAsStateWithLifecycle()
+    val serverEditing by repository.editingServerFlow.collectAsStateWithLifecycle()
     var editingServer by rememberSaveable { mutableStateOf(repository.serverUrl.isBlank()) }
     var wasLoggedIn by remember { mutableStateOf(false) }
+
+    LaunchedEffect(serverEditing) {
+        if (serverEditing) editingServer = true
+    }
 
     LaunchedEffect(loggedIn) {
         if (loggedIn) {
@@ -133,7 +138,7 @@ private fun KumaApp(repository: KumaRepository) {
         repository.bootstrap()
     }
 
-    if (loggedIn) {
+    if (loggedIn && !needSetup) {
         MainShell(repository, navigator, snackbar)
         return
     }
@@ -146,7 +151,14 @@ private fun KumaApp(repository: KumaRepository) {
             when {
                 editingServer || repository.serverUrl.isBlank() -> ServerScreen(
                     repository = repository,
-                    onConnected = { editingServer = false },
+                    onConnected = {
+                        repository.finishServerEditing()
+                        editingServer = false
+                    },
+                    onCancel = {
+                        repository.cancelServerEditing()
+                        editingServer = false
+                    },
                 )
                 needSetup -> SetupScreen(
                     repository = repository,
@@ -245,6 +257,14 @@ private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar
                             scope.launch { repository.logout() }
                             navigator.reset()
                         },
+                        onAddServer = {
+                            repository.beginServerEditing()
+                            navigator.reset()
+                        },
+                        onSwitchServer = { id ->
+                            repository.switchServer(id)
+                            navigator.reset()
+                        },
                     )
                     is Screen.MonitorDetail -> MonitorDetailScreen(
                         repository = repository,
@@ -305,8 +325,12 @@ private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar
                         repository = repository,
                         slug = (current as Screen.StatusPageEdit).slug,
                         onBack = { navigator.pop() },
-                        onPreview = { navigator.push(Screen.PublicStatusPage((current as Screen.StatusPageEdit).slug)) },
-                        onIncidents = { navigator.push(Screen.Incidents((current as Screen.StatusPageEdit).slug)) },
+                        onPreview = { previewSlug ->
+                            navigator.push(Screen.PublicStatusPage(previewSlug))
+                        },
+                        onIncidents = { previewSlug ->
+                            navigator.push(Screen.Incidents(previewSlug))
+                        },
                     )
                     is Screen.PublicStatusPage -> PublicStatusPageScreen(
                         repository = repository,

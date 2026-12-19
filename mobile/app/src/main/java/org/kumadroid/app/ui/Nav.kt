@@ -214,12 +214,17 @@ fun parseDraft(value: String?): JSONObject? = value?.let {
 
 fun humanInterval(seconds: Int): String {
     if (seconds <= 0) return "—"
-    return when {
-        seconds < 60 -> "${seconds}s"
-        seconds % 3600 == 0 -> "${seconds / 3600}h"
-        seconds % 60 == 0 -> "${seconds / 60}m"
-        else -> "${seconds}s"
+    val days = seconds / 86400
+    val hours = (seconds % 86400) / 3600
+    val minutes = (seconds % 3600) / 60
+    val secs = seconds % 60
+    val parts = buildList {
+        if (days > 0) add("${days}d")
+        if (hours > 0) add("${hours}h")
+        if (minutes > 0) add("${minutes}m")
+        if (secs > 0) add("${secs}s")
     }
+    return parts.take(2).joinToString(" ")
 }
 
 fun beatAgo(millis: Long): String {

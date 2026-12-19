@@ -48,6 +48,8 @@ fun MonitorEventsScreen(
     onBack: () -> Unit,
 ) {
     val monitors by repository.monitors.collectAsStateWithLifecycle()
+    val liveHeartbeats by repository.heartbeats.collectAsStateWithLifecycle()
+    val liveImportant by repository.importantBeats.collectAsStateWithLifecycle()
     val monitor = monitors.firstOrNull { it.id == monitorId }
     val scope = rememberCoroutineScope()
     var beats by remember { mutableStateOf<List<Beat>>(emptyList()) }
@@ -56,6 +58,15 @@ fun MonitorEventsScreen(
     var period by rememberSaveable { mutableIntStateOf(24) }
     var offset by remember { mutableIntStateOf(0) }
     var hasMore by remember { mutableStateOf(false) }
+    val displayedBeats = remember(beats, liveHeartbeats, liveImportant, important, monitorId) {
+        val live = if (important) liveImportant[monitorId].orEmpty() else liveHeartbeats[monitorId].orEmpty()
+        (live + beats)
+            .distinctBy {
+                "${it.monitorId}|${it.time}|${it.status}|${it.msg}|${it.ping}|" +
+                    "${it.important}|${it.retries}|${it.duration}|${it.response}"
+            }
+            .sortedByDescending { it.timeMillis }
+    }
 
     suspend fun load(reset: Boolean) {
         loading = true
@@ -129,7 +140,7 @@ fun MonitorEventsScreen(
         if (error.isNotBlank()) {
             item { InfoBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down) }
         }
-        if (loading && beats.isEmpty()) {
+        if (loading && displayedBeats.isEmpty()) {
             item {
                 Column(
                     Modifier.fillMaxWidth().padding(vertical = 48.dp),
@@ -145,7 +156,7 @@ fun MonitorEventsScreen(
                 }
             }
         }
-        if (error.isNotBlank() && beats.isEmpty() && !loading) {
+        if (error.isNotBlank() && displayedBeats.isEmpty() && !loading) {
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     OutlinedButton(
@@ -155,7 +166,7 @@ fun MonitorEventsScreen(
                 }
             }
         }
-        if (beats.isEmpty() && !loading && error.isBlank()) {
+        if (displayedBeats.isEmpty() && !loading && error.isBlank()) {
             item {
                 EmptyState(
                     icon = if (important) Icons.Default.EventAvailable else Icons.Default.History,
@@ -169,7 +180,7 @@ fun MonitorEventsScreen(
             }
         }
         itemsIndexed(
-            beats.sortedByDescending { it.timeMillis },
+            displayedBeats,
             key = { index, beat -> "${beat.time}|${beat.status}|${beat.msg}|$index" },
         ) { _, beat ->
             KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {

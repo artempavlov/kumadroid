@@ -140,8 +140,8 @@ fun StatusDot(status: Int, size: Int = 10) {
 }
 
 @Composable
-fun StatusPill(status: Int, label: String? = null) {
-    val color = statusColor(status)
+fun StatusPill(status: Int, label: String? = null, tint: Color? = null) {
+    val color = tint ?: statusColor(status)
     Surface(
         color = color.copy(alpha = 0.14f),
         shape = RoundedCornerShape(50),

@@ -25,7 +25,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+data class ServerProfile(
+    val id: String,
+    val url: String,
+    val insecure: Boolean,
+)
 
 class KumaRepository(private val context: Context) {
 
@@ -33,6 +41,11 @@ class KumaRepository(private val context: Context) {
     private val scope = CoroutineScope(job + Dispatchers.IO)
     private val socket = KumaSocket(scope)
     private val prefs = context.getSharedPreferences("kuma_session", Context.MODE_PRIVATE)
+    private val secretStore = SecretStore(context.applicationContext)
+
+    val editingServerFlow = MutableStateFlow(false)
+    val profiles = MutableStateFlow<List<ServerProfile>>(emptyList())
+    private var activeProfileId: String = ""
 
     @Volatile
     var serverUrl: String = prefs.getString("baseUrl", "") ?: ""
@@ -102,8 +115,11 @@ class KumaRepository(private val context: Context) {
     }
 
     private var monitorRevision = 0L
+    private val autoLoginGeneration = AtomicLong(0L)
+    private var cloudflaredJoined = false
 
     init {
+        initializeProfiles()
         scope.launch {
             socket.events.collect { event ->
                 when (event) {
@@ -131,24 +147,191 @@ class KumaRepository(private val context: Context) {
         }
     }
 
+    private fun parseProfiles(raw: String?): List<ServerProfile> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val array = JSONArray(raw)
+        return (0 until array.length()).mapNotNull { index ->
+            val obj = array.optJSONObject(index) ?: return@mapNotNull null
+            val id = obj.str("id")
+            val url = obj.str("url")
+            if (id.isBlank() || url.isBlank()) null else ServerProfile(id, url, obj.bool("insecure"))
+        }
+    }
+
+    private fun persistProfiles() {
+        val array = JSONArray()
+        profiles.value.forEach { profile ->
+            array.put(
+                JSONObject()
+                    .put("id", profile.id)
+                    .put("url", profile.url)
+                    .put("insecure", profile.insecure),
+            )
+        }
+        prefs.edit()
+            .putString("profiles_json", array.toString())
+            .putString("active_server_id", activeProfileId)
+            .apply()
+    }
+
+    private fun initializeProfiles() {
+        val list = runCatching { parseProfiles(prefs.getString("profiles_json", null)) }
+            .getOrDefault(emptyList())
+            .toMutableList()
+        if (list.isEmpty()) {
+            val legacyUrl = prefs.getString("baseUrl", "")?.trim().orEmpty()
+            if (legacyUrl.isNotBlank()) {
+                val id = UUID.randomUUID().toString()
+                list += ServerProfile(id, legacyUrl, prefs.getBoolean("allowInsecure", false))
+                activeProfileId = id
+                prefs.getString("token", null)?.takeIf { it.isNotBlank() }?.let {
+                    secretStore.write("token_$id", it)
+                }
+                prefs.getString("username", null)?.takeIf { it.isNotBlank() }?.let {
+                    secretStore.write("username_$id", it)
+                }
+                prefs.edit().remove("token").remove("username").apply()
+            }
+        }
+        profiles.value = list
+        activeProfileId = prefs.getString("active_server_id", null)
+            ?.takeIf { id -> list.any { it.id == id } }
+            ?: list.firstOrNull()?.id.orEmpty()
+        persistProfiles()
+        applyActiveProfile()
+        http = buildHttpClient()
+    }
+
+    private fun applyActiveProfile() {
+        val profile = profiles.value.firstOrNull { it.id == activeProfileId }
+        serverUrl = profile?.url.orEmpty()
+        serverUrlFlow.value = serverUrl
+        allowInsecureTls = profile?.insecure == true
+        token = profile?.let { secretStore.read("token_${it.id}") }
+        username.value = profile?.let { secretStore.read("username_${it.id}").orEmpty() }.orEmpty()
+    }
+
+    private fun saveTokenSecret(value: String?) {
+        token = value
+        if (activeProfileId.isNotBlank()) secretStore.write("token_$activeProfileId", value)
+    }
+
+    private fun saveUsernameSecret(value: String) {
+        username.value = value
+        if (activeProfileId.isNotBlank()) secretStore.write("username_$activeProfileId", value)
+    }
+
     fun configureServer(url: String, insecure: Boolean) {
         val normalized = normalizeUrl(url)
-        // A token and cached state belong to one server. Never send the stored
-        // session to a different host after the user edits the server address,
-        // even if the old address was blank in prefs while a token was present.
-        if (normalized != serverUrl) {
-            token = null
-            prefs.edit().remove("token").remove("username").apply()
-            username.value = ""
+        val existing = profiles.value.firstOrNull { it.url.equals(normalized, ignoreCase = true) }
+        val selectedId = existing?.id ?: UUID.randomUUID().toString()
+        val switchingProfile = selectedId != activeProfileId
+        if (switchingProfile) {
             loggedIn.value = false
             clearServerState()
         }
+        if (existing != null) {
+            profiles.value = profiles.value.map {
+                if (it.id == existing.id) it.copy(insecure = insecure) else it
+            }
+        } else {
+            profiles.value = profiles.value + ServerProfile(selectedId, normalized, insecure)
+        }
+        activeProfileId = selectedId
+        persistProfiles()
         val tlsChanged = allowInsecureTls != insecure
-        serverUrl = normalized
-        serverUrlFlow.value = normalized
-        allowInsecureTls = insecure
-        prefs.edit().putString("baseUrl", serverUrl).putBoolean("allowInsecure", insecure).apply()
+        applyActiveProfile()
         if (tlsChanged) resetHttpClient()
+    }
+
+    fun switchServer(id: String) {
+        val profile = profiles.value.firstOrNull { it.id == id } ?: return
+        manualDisconnect = true
+        reconnectJob?.cancel()
+        socket.disconnect()
+        editingServerFlow.value = false
+        activeProfileId = profile.id
+        persistProfiles()
+        clearServerState()
+        applyActiveProfile()
+        recomputeHttpClient()
+        manualDisconnect = false
+        reconnectAttempts = 0
+        loggedIn.value = false
+        openSocket()
+    }
+
+    fun removeProfile(id: String) {
+        val remaining = profiles.value.filterNot { it.id == id }
+        profiles.value = remaining
+        secretStore.remove("token_$id")
+        secretStore.remove("username_$id")
+        if (id == activeProfileId) {
+            if (remaining.isNotEmpty()) {
+                activeProfileId = remaining.first().id
+                persistProfiles()
+                switchServer(activeProfileId)
+            } else {
+                activeProfileId = ""
+                persistProfiles()
+                manualDisconnect = true
+                reconnectJob?.cancel()
+                socket.disconnect()
+                token = null
+                username.value = ""
+                loggedIn.value = false
+                clearServerState()
+            }
+        } else {
+            persistProfiles()
+        }
+    }
+
+    /** Leaves the current session UI so the user can connect or add another server. */
+    fun beginServerEditing() {
+        manualDisconnect = true
+        reconnectJob?.cancel()
+        socket.disconnect()
+        editingServerFlow.value = true
+        loggedIn.value = false
+        needSetup.value = false
+        token = null
+        username.value = ""
+        serverUrl = ""
+        serverUrlFlow.value = ""
+        allowInsecureTls = false
+        clearServerState()
+        status.value = ConnectionStatus.Idle
+        statusMessage.value = ""
+    }
+
+    fun finishServerEditing() {
+        editingServerFlow.value = false
+    }
+
+    /** Leaves server editing without replacing the active saved profile. */
+    fun cancelServerEditing() {
+        editingServerFlow.value = false
+        applyActiveProfile()
+        recomputeHttpClient()
+        manualDisconnect = false
+        reconnectAttempts = 0
+        reconnectJob?.cancel()
+        loggedIn.value = false
+        needSetup.value = false
+        if (serverUrl.isNotBlank()) {
+            openSocket()
+        } else {
+            status.value = ConnectionStatus.Idle
+            statusMessage.value = ""
+        }
+    }
+
+    private fun recomputeHttpClient() {
+        val previous = http
+        http = buildHttpClient()
+        previous.connectionPool.evictAll()
+        previous.dispatcher.executorService.shutdown()
     }
 
     /**
@@ -175,6 +358,7 @@ class KumaRepository(private val context: Context) {
         cloudflaredMessage.value = ""
         cloudflaredError.value = ""
         cloudflaredToken.value = ""
+        cloudflaredJoined = false
         heartbeats.value = emptyMap()
         importantBeats.value = emptyMap()
         avgPing.value = emptyMap()
@@ -218,7 +402,15 @@ class KumaRepository(private val context: Context) {
     }
 
     fun connectServer(url: String, insecure: Boolean) {
-        configureServer(url, insecure)
+        try {
+            configureServer(url, insecure)
+        } catch (e: Exception) {
+            val message = e.message ?: "Invalid server URL"
+            status.value = ConnectionStatus.Error
+            statusMessage.value = message
+            _messages.tryEmit(message)
+            return
+        }
         manualDisconnect = false
         reconnectAttempts = 0
         reconnectJob?.cancel()
@@ -284,22 +476,26 @@ class KumaRepository(private val context: Context) {
                 )
             }
             "setup", "needSetup" -> {
-                if (name == "needSetup") {
-                    needSetup.value = args.optBoolean(0, false)
-                } else {
+                val shouldSetup = if (name == "needSetup") args.optBoolean(0, false) else true
+                needSetup.value = shouldSetup
+                if (shouldSetup) {
+                    loggedIn.value = false
+                    saveTokenSecret(null)
+                    saveUsernameSecret("")
+                    clearServerState()
                     needSetup.value = true
-                }
-                if (needSetup.value) {
                     status.value = ConnectionStatus.LoggedOut
                     statusMessage.value = "Server setup required"
                 }
             }
             "autoLogin" -> {
+                autoLoginGeneration.incrementAndGet()
                 loggedIn.value = true
                 needSetup.value = false
                 reconnectAttempts = 0
                 status.value = ConnectionStatus.Connected
                 statusMessage.value = "Connected"
+                rejoinCloudflaredIfNeeded()
                 scope.launch { loadTags() }
             }
             "loginRequired" -> {
@@ -506,11 +702,11 @@ class KumaRepository(private val context: Context) {
                 reconnectAttempts = 0
                 status.value = ConnectionStatus.Connected
                 statusMessage.value = "Connected"
+                rejoinCloudflaredIfNeeded()
                 loadTags()
             } else {
-                token = null
-                prefs.edit().remove("token").remove("username").apply()
-                username.value = ""
+                saveTokenSecret(null)
+                saveUsernameSecret("")
                 loggedIn.value = false
                 status.value = ConnectionStatus.LoggedOut
                 statusMessage.value = "Session expired. Please sign in."
@@ -528,17 +724,14 @@ class KumaRepository(private val context: Context) {
         if (ack.bool("tokenRequired")) return false
         if (!ack.bool("ok")) throw KumaException(friendlyServerMessage(ack.str("msg"), "Login failed"))
         val freshToken = ack.str("token")
-        token = freshToken.ifBlank { null }
-        prefs.edit().apply {
-            if (freshToken.isNotBlank()) putString("token", freshToken) else remove("token")
-            putString("username", user)
-        }.apply()
-        username.value = user
+        saveTokenSecret(freshToken.ifBlank { null })
+        saveUsernameSecret(user)
         loggedIn.value = true
         needSetup.value = false
         reconnectAttempts = 0
         status.value = ConnectionStatus.Connected
         statusMessage.value = "Connected"
+        rejoinCloudflaredIfNeeded()
         loadTags()
         return true
     }
@@ -556,8 +749,8 @@ class KumaRepository(private val context: Context) {
         // The upstream handler acknowledges immediately. Keep a short guard so
         // a changed/older server cannot hold the logout UI forever.
         runCatching { withTimeoutOrNull(5_000) { socket.request("logout") } }
-        token = null
-        prefs.edit().remove("token").apply()
+        saveTokenSecret(null)
+        cloudflaredJoined = false
         clearServerState()
         status.value = ConnectionStatus.LoggedOut
         statusMessage.value = "Signed out"
@@ -573,9 +766,9 @@ class KumaRepository(private val context: Context) {
     suspend fun refreshAll() {
         // A token login replays the full post-login snapshot: monitors,
         // maintenances, notifications, proxies, docker hosts, remote browsers,
-        // API keys and status pages. Without a token (disableAuth) only the
-        // directly requestable lists are available.
-        val saved = token ?: prefs.getString("token", null)
+        // API keys and status pages. With disableAuth there is no token, so a
+        // fresh connection replays the same snapshot through autoLogin.
+        val saved = token
         if (!saved.isNullOrBlank()) {
             val ack = socket.requestObject("loginByToken", saved, timeoutMs = 30_000)
             if (!ack.bool("ok")) {
@@ -584,8 +777,31 @@ class KumaRepository(private val context: Context) {
             loadTags()
             return
         }
-        ensureOk(socket.requestObject("getMonitorList"))
-        runCatching { ensureOk(socket.requestObject("getMaintenanceList")) }
+        val generation = autoLoginGeneration.get()
+        manualDisconnect = true
+        reconnectJob?.cancel()
+        socket.disconnect()
+        status.value = ConnectionStatus.Connecting
+        statusMessage.value = "Refreshing from $serverUrl"
+        editingServerFlow.value = false
+        manualDisconnect = false
+        openSocket()
+        val refreshed = withTimeoutOrNull(30_000) {
+            while (
+                autoLoginGeneration.get() <= generation &&
+                !needSetup.value &&
+                status.value != ConnectionStatus.Error
+            ) {
+                delay(50)
+            }
+            autoLoginGeneration.get() > generation
+        }
+        if (needSetup.value) return
+        if (refreshed != true) {
+            val reason = statusMessage.value.takeIf { status.value == ConnectionStatus.Error }
+                ?: "Refresh failed: the server did not finish authenticating"
+            throw KumaException(reason)
+        }
         loadTags()
     }
 
@@ -671,11 +887,11 @@ class KumaRepository(private val context: Context) {
 
     suspend fun clearHeartbeats(id: Long) {
         ensureOk(socket.requestObject("clearHeartbeats", id))
+        // The server keeps certificate/domain metadata; only clears heartbeat
+        // history and statistics, so keep certInfo/domainInfo locally too.
         heartbeats.update { it - id }
         importantBeats.update { it - id }
         avgPing.update { it - id }
-        certInfo.update { it - id }
-        domainInfo.update { it - id }
         uptime.update { current -> current.filterKeys { !it.startsWith("${id}_") } }
     }
 
@@ -767,8 +983,7 @@ class KumaRepository(private val context: Context) {
         // A password change invalidates the old JWT; the server returns its replacement.
         val fresh = ack.optString("token")
         if (fresh.isNotBlank()) {
-            token = fresh
-            prefs.edit().putString("token", fresh).apply()
+            saveTokenSecret(fresh)
         }
     }
 
@@ -841,10 +1056,10 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun fetchImage(path: String): ByteArray = withContext(Dispatchers.IO) {
-        val url = if (path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true)) {
-            path
-        } else {
-            normalizeUrl(serverUrl).trimEnd('/') + "/" + path.trimStart('/')
+        val url = when {
+            path.startsWith("https://", ignoreCase = true) -> path
+            path.contains("://") -> throw KumaException("Only HTTPS images are supported")
+            else -> normalizeUrl(serverUrl).trimEnd('/') + "/" + path.trimStart('/')
         }
         val request = Request.Builder().url(url).get().build()
         http.newCall(request).execute().use { response ->
@@ -1133,22 +1348,28 @@ class KumaRepository(private val context: Context) {
     }
 
     internal fun normalizeUrl(raw: String): String {
-        var value = raw.trim()
+        val value = raw.trim()
         if (value.isEmpty()) return value
-        value = when {
-            value.startsWith("https://", ignoreCase = true) -> "https://" + value.substring(8)
-            value.startsWith("http://", ignoreCase = true) -> "http://" + value.substring(7)
-            else -> "http://$value"
+        val candidate = if (value.contains("://")) value else "https://$value"
+        if (!candidate.startsWith("https://", ignoreCase = true)) {
+            throw IllegalArgumentException("Only HTTPS server URLs are supported")
         }
-        return value.trimEnd('/')
+        return ("https://" + candidate.substring(8)).trimEnd('/')
     }
 
     suspend fun joinCloudflared() {
+        cloudflaredJoined = true
         socket.emit("cloudflared_join")
     }
 
     suspend fun leaveCloudflared() {
+        cloudflaredJoined = false
         runCatching { socket.emit("cloudflared_leave") }
+    }
+
+    private fun rejoinCloudflaredIfNeeded() {
+        if (!cloudflaredJoined) return
+        scope.launch { runCatching { socket.emit("cloudflared_join") } }
     }
 
     suspend fun startCloudflared(token: String) {

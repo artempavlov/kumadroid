@@ -32,6 +32,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.kumadroid.app.data.ConnectionStatus
 import org.kumadroid.app.data.KumaRepository
 import org.kumadroid.app.data.bool
 
@@ -44,6 +45,7 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
     val serverError by repository.cloudflaredError.collectAsStateWithLifecycle()
     val savedToken by repository.cloudflaredToken.collectAsStateWithLifecycle()
     val settings by repository.settings.collectAsStateWithLifecycle()
+    val status by repository.status.collectAsStateWithLifecycle()
 
     var token by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
@@ -70,7 +72,9 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
         }
     }
 
-    LaunchedEffect(Unit) {
+    val connected = status == ConnectionStatus.Connected
+    LaunchedEffect(connected) {
+        if (!connected) return@LaunchedEffect
         try {
             repository.joinCloudflared()
         } catch (e: Exception) {

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Api
@@ -58,11 +59,14 @@ fun SettingsScreen(
     repository: KumaRepository,
     onNavigate: (Screen) -> Unit,
     onLogout: () -> Unit,
+    onAddServer: () -> Unit,
+    onSwitchServer: (String) -> Unit,
 ) {
     val server by repository.serverInfo.collectAsStateWithLifecycle()
     val status by repository.status.collectAsStateWithLifecycle()
     val username by repository.username.collectAsStateWithLifecycle()
     val baseUrl by repository.serverUrlFlow.collectAsStateWithLifecycle()
+    val profiles by repository.profiles.collectAsStateWithLifecycle()
     var logoutConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
@@ -120,6 +124,60 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
+
+        item { SettingsGroup("Servers") }
+        item {
+            if (profiles.isEmpty()) {
+                Text(
+                    "No saved servers yet",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+            }
+        }
+        items(profiles, key = { it.id }) { profile ->
+            val active = profile.url.equals(baseUrl, ignoreCase = true)
+            Surface(
+                onClick = { if (!active) onSwitchServer(profile.id) },
+                color = androidx.compose.ui.graphics.Color.Transparent,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 20.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            profile.url,
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (active) "Current server" else "Tap to switch",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (active) {
+                        Text(
+                            "Active",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = KumaColors.Brand,
+                        )
+                    } else {
+                        TextButton(onClick = { onSwitchServer(profile.id) }) { Text("Switch") }
+                    }
+                }
+            }
+        }
+        item {
+            TextButton(
+                onClick = onAddServer,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            ) { Text("+ Add server") }
         }
 
         item { SettingsGroup("Monitors") }

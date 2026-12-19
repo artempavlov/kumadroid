@@ -80,7 +80,7 @@ class DashboardCountsTest {
             Monitor(5, JSONObject().put("type", "http")),
         )
 
-        assertEquals(3, countDescendantMonitors(monitors, 1))
+        assertEquals(2, countDescendantMonitors(monitors, 1))
         assertEquals(1, countDescendantMonitors(monitors, 2))
         assertEquals(0, countDescendantMonitors(monitors, 5))
     }

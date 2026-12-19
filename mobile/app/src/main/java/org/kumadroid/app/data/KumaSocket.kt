@@ -3,9 +3,12 @@ package org.kumadroid.app.data
 import android.annotation.SuppressLint
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -85,6 +88,8 @@ class KumaSocket(private val scope: CoroutineScope) {
     @Volatile
     private var socketConnected = false
 
+    private var handshakeJob: Job? = null
+
     fun isConnected(): Boolean = socketConnected
 
     @Volatile
@@ -135,6 +140,8 @@ class KumaSocket(private val scope: CoroutineScope) {
         webSocket = null
         client = null
         socketConnected = false
+        handshakeJob?.cancel()
+        handshakeJob = null
         val entries = pending.values.toList()
         pending.clear()
         entries.forEach { it.completeExceptionally(KumaException(reason)) }
@@ -182,21 +189,24 @@ class KumaSocket(private val scope: CoroutineScope) {
         val payload = JSONArray().put(event)
         args.forEach { payload.put(it ?: JSONObject.NULL) }
         val frame = "42$id$payload"
-        sendMutex.withLock {
-            // closeInternal() may have run between the initial check and the
-            // registration above. Re-check under the send lock so a request can
-            // never be registered after its pending entry was already cleared.
-            val current = synchronized(stateLock) {
-                if (webSocket !== ws || !socketConnected) null else ws
+        try {
+            sendMutex.withLock {
+                // closeInternal() may have run between the initial check and the
+                // registration above. Re-check under the send lock so a request can
+                // never be registered after its pending entry was already cleared.
+                val current = synchronized(stateLock) {
+                    if (webSocket !== ws || !socketConnected) null else ws
+                }
+                if (current == null) {
+                    throw KumaException("Not connected to the server")
+                }
+                if (!current.send(frame)) {
+                    throw KumaException("Connection lost")
+                }
             }
-            if (current == null) {
-                pending.remove(id)
-                throw KumaException("Not connected to the server")
-            }
-            if (!current.send(frame)) {
-                pending.remove(id)
-                throw KumaException("Connection lost")
-            }
+        } catch (e: Exception) {
+            pending.remove(id)
+            throw e
         }
         try {
             return withTimeout(timeoutMs) { deferred.await() }
@@ -242,14 +252,15 @@ class KumaSocket(private val scope: CoroutineScope) {
         if (input.isEmpty()) return null
         input = when {
             input.startsWith("https://", ignoreCase = true) -> "https://" + input.substring(8)
-            input.startsWith("http://", ignoreCase = true) -> "http://" + input.substring(7)
-            else -> "http://$input"
+            input.contains("://") -> return null
+            else -> "https://$input"
         }
         val http = input.toHttpUrlOrNull() ?: return null
-        val scheme = if (http.isHttps) "wss" else "ws"
+        if (!http.isHttps) return null
+        val scheme = "wss"
         val basePath = http.encodedPath.trimEnd('/')
         val path = if (basePath.isEmpty()) "/socket.io/" else "$basePath/socket.io/"
-        val isDefaultPort = (http.isHttps && http.port == 443) || (!http.isHttps && http.port == 80)
+        val isDefaultPort = http.port == 443
         val portPart = if (isDefaultPort) "" else ":${http.port}"
         val host = if (http.host.contains(':')) "[${http.host}]" else http.host
         return "$scheme://$host$portPart$path?EIO=4&transport=websocket"
@@ -260,6 +271,28 @@ class KumaSocket(private val scope: CoroutineScope) {
             synchronized(stateLock) {
                 if (this@KumaSocket.webSocket !== webSocket) return
                 _events.trySend(SocketEvent.Connected(url))
+                handshakeJob?.cancel()
+                handshakeJob = scope.launch {
+                    delay(15_000)
+                    val shouldFail = synchronized(stateLock) {
+                        this@KumaSocket.webSocket === webSocket && !socketConnected
+                    }
+                    if (shouldFail) {
+                        val old = synchronized(stateLock) {
+                            if (this@KumaSocket.webSocket !== webSocket || socketConnected) {
+                                null
+                            } else {
+                                detachLocked("Connection timed out")
+                            }
+                        }
+                        if (old != null) {
+                            runCatching { webSocket.cancel() }
+                            releaseClient(old.client)
+                            _events.trySend(SocketEvent.Error("Connection timed out"))
+                            _events.trySend(SocketEvent.Disconnected("Connection timed out"))
+                        }
+                    }
+                }
             }
         }
 
@@ -323,6 +356,22 @@ class KumaSocket(private val scope: CoroutineScope) {
             releaseClient(detached.client)
         }
 
+        private fun skipNamespace(body: String): String {
+            if (!body.startsWith("/")) return body
+            val comma = body.indexOf(',')
+            return if (comma >= 0) body.substring(comma + 1) else body
+        }
+
+        private fun protocolError(ws: WebSocket, message: String) {
+            val old = synchronized(stateLock) {
+                if (this@KumaSocket.webSocket !== ws) return
+                detachLocked(message)
+            }
+            disposeConnection(old)
+            _events.trySend(SocketEvent.Error(message))
+            _events.trySend(SocketEvent.Disconnected(message))
+        }
+
         private fun handleSocketPacket(ws: WebSocket, packet: String) {
             if (packet.isEmpty()) return
             when (packet[0]) {
@@ -330,6 +379,8 @@ class KumaSocket(private val scope: CoroutineScope) {
                     synchronized(stateLock) {
                         if (this@KumaSocket.webSocket !== ws) return
                         socketConnected = true
+                        handshakeJob?.cancel()
+                        handshakeJob = null
                         _events.trySend(SocketEvent.Event("__connected", JSONArray()))
                     }
                 }
@@ -342,11 +393,13 @@ class KumaSocket(private val scope: CoroutineScope) {
                     sessionClose = true,
                 )
                 '2' -> {
-                    val body = packet.substring(1)
-                    val arrayStart = body.indexOf('[')
-                    if (arrayStart < 0) return
+                    val body = skipNamespace(packet.substring(1))
+                    var arrayStart = 0
+                    while (arrayStart < body.length && body[arrayStart].isDigit()) arrayStart++
+                    val start = body.indexOf('[', arrayStart)
+                    if (start < 0) return
                     val parsed = try {
-                        JSONArray(body.substring(arrayStart))
+                        JSONArray(body.substring(start))
                     } catch (_: Exception) {
                         return
                     }
@@ -359,9 +412,10 @@ class KumaSocket(private val scope: CoroutineScope) {
                     }
                 }
                 '3' -> {
-                    val body = packet.substring(1)
+                    val body = skipNamespace(packet.substring(1))
                     var i = 0
                     while (i < body.length && body[i].isDigit()) i++
+                    if (i == 0) return
                     val id = body.substring(0, i).toIntOrNull() ?: return
                     val arrayStart = body.indexOf('[', i)
                     val ack = if (arrayStart >= 0) {
@@ -376,12 +430,7 @@ class KumaSocket(private val scope: CoroutineScope) {
                         pending.remove(id)?.complete(ack)
                     }
                 }
-                '4' -> {
-                    synchronized(stateLock) {
-                        if (this@KumaSocket.webSocket !== ws) return
-                        _events.trySend(SocketEvent.Error("Socket.IO error: ${packet.substring(1)}"))
-                    }
-                }
+                '4' -> protocolError(ws, "Socket.IO error: ${packet.substring(1)}")
             }
         }
 

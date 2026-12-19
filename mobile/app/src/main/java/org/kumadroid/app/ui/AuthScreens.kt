@@ -42,12 +42,13 @@ import org.kumadroid.app.data.ConnectionStatus
 import org.kumadroid.app.data.KumaRepository
 
 @Composable
-fun ServerScreen(repository: KumaRepository, onConnected: () -> Unit) {
+fun ServerScreen(repository: KumaRepository, onConnected: () -> Unit, onCancel: (() -> Unit)? = null) {
     var url by remember { mutableStateOf(repository.serverUrl) }
     var insecure by remember { mutableStateOf(repository.allowInsecureTls) }
     var error by remember { mutableStateOf("") }
     val status by repository.status.collectAsStateWithLifecycle()
     val statusMessage by repository.statusMessage.collectAsStateWithLifecycle()
+    val profiles by repository.profiles.collectAsStateWithLifecycle()
 
     LaunchedEffect(status) {
         if (status == ConnectionStatus.LoggedOut || status == ConnectionStatus.Connected) onConnected()
@@ -75,7 +76,7 @@ fun ServerScreen(repository: KumaRepository, onConnected: () -> Unit) {
             },
             placeholder = "https://kuma.example.com",
             keyboardType = KeyboardType.Uri,
-            supporting = "Include http:// or https:// and the port if needed.",
+            supporting = "Use https:// (HTTP-only servers are not supported). Include the port if needed.",
             enabled = status != ConnectionStatus.Connecting,
             onDone = {
                 if (url.isBlank()) {
@@ -121,6 +122,15 @@ fun ServerScreen(repository: KumaRepository, onConnected: () -> Unit) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
             } else {
                 Text("Connect")
+            }
+        }
+        if (onCancel != null && profiles.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            TextButton(
+                onClick = onCancel,
+                enabled = status != ConnectionStatus.Connecting,
+            ) {
+                Text("Back to saved servers")
             }
         }
         Spacer(Modifier.height(18.dp))

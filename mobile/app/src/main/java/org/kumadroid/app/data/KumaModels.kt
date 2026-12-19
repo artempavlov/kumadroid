@@ -85,7 +85,7 @@ data class Monitor(
         (0 until a.length()).map { a.optLong(it) }
     } ?: emptyList()
 
-    fun displayTarget(): String = when (type) {
+    fun displayTarget(dockerHosts: List<JSONObject> = emptyList()): String = when (type) {
         "http", "keyword", "json-query", "real-browser", "websocket-upgrade" -> url
         "grpc-keyword" -> json.str("grpcUrl")
         "globalping" -> if (json.str("subtype", "http") == "http") url else hostname
@@ -96,11 +96,14 @@ data class Monitor(
         }
         "docker" -> {
             val container = json.str("docker_container")
-            val host = json.str("docker_host")
+            val hostRef = json.str("docker_host")
+            val resolvedHost = dockerHosts.firstOrNull { host ->
+                host.str("id") == hostRef || host.str("name") == hostRef || host.str("docker_host") == hostRef
+            }?.str("name")?.takeIf { it.isNotBlank() } ?: hostRef
             when {
                 container.isBlank() -> ""
-                host.isBlank() -> container
-                else -> "$container @ $host"
+                resolvedHost.isBlank() -> container
+                else -> "$container @ $resolvedHost"
             }
         }
         "system-service", "pm2" -> json.str("system_service_name")

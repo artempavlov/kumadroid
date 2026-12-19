@@ -297,6 +297,12 @@ fun MaintenanceEditScreen(
             error = "Title is required"
             return
         }
+        if (selectedMonitors.isEmpty() &&
+            (if (allPages) statusPages.isEmpty() else selectedPages.isEmpty())
+        ) {
+            error = "Select at least one monitor or status page"
+            return
+        }
         fun validTime(value: String): Boolean {
             val parts = value.trim().split(":")
             if (parts.size != 2) return false

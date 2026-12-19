@@ -93,6 +93,16 @@ class ModelsTest {
         )
         assertEquals("nginx @ docker.local", dockerRemote.displayTarget())
 
+        val dockerIdResolution = Monitor(
+            61,
+            JSONObject()
+                .put("type", "docker")
+                .put("docker_container", "nginx")
+                .put("docker_host", "42"),
+        )
+        val hosts = listOf(JSONObject().put("id", 42).put("name", "production-host"))
+        assertEquals("nginx @ production-host", dockerIdResolution.displayTarget(hosts))
+
         val postgres = Monitor(
             7,
             JSONObject()

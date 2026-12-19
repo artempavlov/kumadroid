@@ -81,7 +81,7 @@ import org.kumadroid.app.data.str
 
 private data class ChartPeriod(val label: String, val hours: Int)
 
-/** Counts every monitor nested under [rootId], including nested groups and their children. */
+/** Counts leaf monitor descendants under [rootId]; groups are containers, not monitors. */
 internal fun countDescendantMonitors(monitors: List<Monitor>, rootId: Long): Int {
     val childrenByParent = monitors.groupBy { it.parent }
     val seen = mutableSetOf(rootId)
@@ -92,7 +92,7 @@ internal fun countDescendantMonitors(monitors: List<Monitor>, rootId: Long): Int
         val current = queue.removeFirst()
         childrenByParent[current].orEmpty().forEach { child ->
             if (seen.add(child.id)) {
-                count++
+                if (child.type != "group") count++
                 queue.add(child.id)
             }
         }
@@ -119,6 +119,8 @@ fun MonitorDetailScreen(
     val avgPing by repository.avgPing.collectAsStateWithLifecycle()
     val certInfo by repository.certInfo.collectAsStateWithLifecycle()
     val domainInfo by repository.domainInfo.collectAsStateWithLifecycle()
+    val serverInfo by repository.serverInfo.collectAsStateWithLifecycle()
+    val dockerHosts by repository.dockerHosts.collectAsStateWithLifecycle()
     val barStyle by repository.heartbeatBarStyle.collectAsStateWithLifecycle()
     val elapsedStyle by repository.elapsedTimeStyle.collectAsStateWithLifecycle()
     val monitor = monitors.firstOrNull { it.id == monitorId }
@@ -149,7 +151,8 @@ fun MonitorDetailScreen(
     val pushUrl = if (monitor?.type == "push") {
         val token = monitor.json.str("pushToken")
         if (token.isBlank()) "" else {
-            repository.serverUrl.trimEnd('/') + "/api/push/" + token + "?status=up&msg=OK&ping="
+            val base = serverInfo.raw.str("primaryBaseURL").ifBlank { repository.serverUrl }
+            base.trimEnd('/') + "/api/push/" + token + "?status=up&msg=OK&ping="
         }
     } else ""
 
@@ -242,7 +245,10 @@ fun MonitorDetailScreen(
     }
 
     val beats = (history + liveBeats[monitorId].orEmpty())
-        .distinctBy { "${it.time}|${it.status}|${it.msg}" }
+        .distinctBy {
+            "${it.monitorId}|${it.time}|${it.status}|${it.msg}|${it.ping}|${it.important}|" +
+                "${it.retries}|${it.duration}|${it.downCount}|${it.response}"
+        }
         .sortedBy { it.timeMillis }
     val status = statusForMonitor(monitor, beats)
     val last = beats.lastOrNull()
@@ -340,21 +346,21 @@ fun MonitorDetailScreen(
                                     StatusPill(status, statusLabel(status))
                                 }
                             }
-                            if (monitor.displayTarget().isNotBlank()) {
+                            if (monitor.displayTarget(dockerHosts).isNotBlank()) {
                                 Spacer(Modifier.height(7.dp))
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
-                                            clipboard.setText(AnnotatedString(monitor.displayTarget()))
+                                            clipboard.setText(AnnotatedString(monitor.displayTarget(dockerHosts)))
                                             repository.notify("Target copied")
                                         }
                                         .padding(vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        monitor.displayTarget(),
+                                        monitor.displayTarget(dockerHosts),
                                         style = MaterialTheme.typography.bodySmall.merge(fontFamily = FontFamily.Monospace),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,

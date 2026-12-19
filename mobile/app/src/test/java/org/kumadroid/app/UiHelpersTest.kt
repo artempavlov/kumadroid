@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.kumadroid.app.data.KumaSocket
@@ -14,7 +15,9 @@ import org.kumadroid.app.data.MonitorCatalog
 import org.kumadroid.app.data.chromeTestMessage
 import org.kumadroid.app.data.runtimeLabel
 import org.kumadroid.app.ui.formatMaintenanceTime
+import org.kumadroid.app.ui.humanInterval
 import org.kumadroid.app.ui.isValidRemoteBrowserUrl
+import org.kumadroid.app.ui.normalizeNotificationNumbers
 import java.util.Locale
 
 class UiHelpersTest {
@@ -82,8 +85,39 @@ class UiHelpersTest {
             socket.buildWebSocketUrl("HTTPS://kuma.example.com/"),
         )
         assertEquals(
-            "ws://192.168.1.5:3001/kuma/socket.io/?EIO=4&transport=websocket",
-            socket.buildWebSocketUrl("Http://192.168.1.5:3001/kuma/"),
+            "wss://kuma.example.com/socket.io/?EIO=4&transport=websocket",
+            socket.buildWebSocketUrl("kuma.example.com"),
         )
+        assertNull(socket.buildWebSocketUrl("Http://192.168.1.5:3001/kuma/"))
+        assertNull(socket.buildWebSocketUrl("ws://192.168.1.5:3001/kuma/"))
+    }
+
+    @Test
+    fun `human interval shows up to two compact units`() {
+        assertEquals("45s", humanInterval(45))
+        assertEquals("1m", humanInterval(60))
+        assertEquals("1h 1m", humanInterval(3660))
+        assertEquals("1d 1h", humanInterval(90000))
+        assertEquals("—", humanInterval(0))
+    }
+
+    @Test
+    fun `notification numeric normalization removes blanks and converts digits`() {
+        val raw = JSONObject()
+            .put("type", "smtp")
+            .put("port", "587")
+            .put("timeout", "")
+            .put("bad", "-")
+            .put("max", 12)
+            .put("nothing", JSONObject.NULL)
+
+        val normalized = normalizeNotificationNumbers(raw, setOf("port", "timeout", "bad", "max", "nothing"))
+
+        assertEquals(587, normalized.get("port"))
+        assertFalse(normalized.has("timeout"))
+        assertFalse(normalized.has("bad"))
+        assertFalse(normalized.has("nothing"))
+        assertEquals(12, normalized.get("max"))
+        assertEquals("587", raw.getString("port"))
     }
 }
