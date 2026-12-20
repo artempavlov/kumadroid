@@ -30,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -236,22 +237,9 @@ fun PublicStatusPageScreen(
                                 contentScale = ContentScale.Crop,
                             )
                         } else if (logoSvgHtml != null) {
-                            val svgHtml = logoSvgHtml.orEmpty()
-                            androidx.compose.ui.viewinterop.AndroidView(
-                                factory = { context ->
-                                    android.webkit.WebView(context).apply {
-                                        settings.javaScriptEnabled = false
-                                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                        loadDataWithBaseURL(null, svgHtml, "text/html", "utf-8", null)
-                                    }
-                                },
-                                update = { webView ->
-                                    if (webView.tag != svgHtml) {
-                                        webView.tag = svgHtml
-                                        webView.loadDataWithBaseURL(null, svgHtml, "text/html", "utf-8", null)
-                                    }
-                                },
-                                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(14.dp)),
+                            SvgLogo(
+                                logoSvgHtml.orEmpty(),
+                                Modifier.size(54.dp).clip(RoundedCornerShape(14.dp)),
                             )
                         } else {
                             Box(
@@ -499,6 +487,40 @@ private fun IncidentCard(incident: JSONObject) {
             Text(created.replace("T", " ").take(16), style = MaterialTheme.typography.labelSmall)
         }
     }
+}
+
+@Composable
+private fun SvgLogo(svgHtml: String, modifier: Modifier) {
+    var webViewHolder by remember { mutableStateOf<android.webkit.WebView?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewHolder?.let { webView ->
+                webView.stopLoading()
+                webView.loadUrl("about:blank")
+                webView.removeAllViews()
+                webView.destroy()
+            }
+            webViewHolder = null
+        }
+    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { context ->
+            android.webkit.WebView(context).apply {
+                settings.javaScriptEnabled = false
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                tag = svgHtml
+                loadDataWithBaseURL(null, svgHtml, "text/html", "utf-8", null)
+                webViewHolder = this
+            }
+        },
+        update = { webView ->
+            if (webView.tag != svgHtml) {
+                webView.tag = svgHtml
+                webView.loadDataWithBaseURL(null, svgHtml, "text/html", "utf-8", null)
+            }
+        },
+        modifier = modifier,
+    )
 }
 
 @Composable

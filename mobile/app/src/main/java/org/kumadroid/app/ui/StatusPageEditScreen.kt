@@ -372,9 +372,8 @@ fun StatusPageEditScreen(
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp)) {
         item {
             TopBar("Edit status page", subtitle = "/$slug", onBack = { attemptBack() }) {
-                val routeSlug = slugValue.trim().lowercase().ifBlank { slug }
-                IconButton(onClick = { onPreview(routeSlug) }) { Icon(Icons.Default.Visibility, contentDescription = "Preview") }
-                IconButton(onClick = { onIncidents(routeSlug) }) { Icon(Icons.Default.Report, contentDescription = "Incidents") }
+                IconButton(onClick = { onPreview(slug) }) { Icon(Icons.Default.Visibility, contentDescription = "Preview") }
+                IconButton(onClick = { onIncidents(slug) }) { Icon(Icons.Default.Report, contentDescription = "Incidents") }
                 TextButton(onClick = { save() }, enabled = !saving && groupsLoaded) {
                     Text(if (saving) "Saving…" else "Save", color = KumaColors.Brand, fontWeight = FontWeight.Bold)
                 }

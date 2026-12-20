@@ -67,6 +67,7 @@ fun SettingsScreen(
     val username by repository.username.collectAsStateWithLifecycle()
     val baseUrl by repository.serverUrlFlow.collectAsStateWithLifecycle()
     val profiles by repository.profiles.collectAsStateWithLifecycle()
+    val activeProfileId by repository.activeProfileId.collectAsStateWithLifecycle()
     var logoutConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
@@ -138,7 +139,7 @@ fun SettingsScreen(
             }
         }
         items(profiles, key = { it.id }) { profile ->
-            val active = profile.url.equals(baseUrl, ignoreCase = true)
+            val active = profile.id == activeProfileId
             Surface(
                 onClick = { if (!active) onSwitchServer(profile.id) },
                 color = androidx.compose.ui.graphics.Color.Transparent,

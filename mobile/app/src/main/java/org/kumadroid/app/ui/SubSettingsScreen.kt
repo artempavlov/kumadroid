@@ -669,9 +669,9 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                     Field(
                         "Browser URL", url, { url = it; dialogError = "" },
                         supporting = if (url.isNotBlank() && !urlValid) {
-                            "Enter a full WebSocket or HTTP URL, for example ws://chrome:3000"
+                            "Enter a full WebSocket URL, for example ws://chrome:3000"
                         } else {
-                            "For example ws://chrome:3000 or wss://chrome.browserless.io?token=..."
+                            "Use a ws:// or wss:// endpoint, for example ws://chrome:3000 or wss://chrome.browserless.io?token=..."
                         },
                     )
                     if (dialogError.isNotBlank()) {
@@ -727,6 +727,6 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
     }
 }
 
-private val remoteBrowserUrlPattern = Regex("^(https?|wss?)://[^\\s/?#]+([/?#]\\S*)?$", RegexOption.IGNORE_CASE)
+private val remoteBrowserUrlPattern = Regex("^(wss?)://[^\\s/?#]+([/?#]\\S*)?$", RegexOption.IGNORE_CASE)
 
 internal fun isValidRemoteBrowserUrl(url: String): Boolean = remoteBrowserUrlPattern.matches(url.trim())

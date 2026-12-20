@@ -290,10 +290,10 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
 private fun JSONArray.joinInts(): String = (0 until length()).joinToString(", ") { optInt(it).toString() }
 
 internal fun parseDayList(text: String): JSONArray? {
-    val tokens = text.split(',', ' ', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
-    if (tokens.isEmpty()) return null
-    val values = tokens.map { token -> token.toIntOrNull()?.takeIf { it >= 0 } ?: return null }
     val array = JSONArray()
+    val tokens = text.split(',', ' ', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return array
+    val values = tokens.map { token -> token.toIntOrNull()?.takeIf { it >= 0 } ?: return null }
     values.distinct().sorted().forEach { array.put(it) }
     return array
 }
@@ -746,7 +746,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         item {
             FormSection("Danger zone") {
                 Text(
-                    "Clear all statistics and calculated uptime for every monitor. Heartbeat history is kept according to retention.",
+                    "Clear all statistics and heartbeat history for every monitor. All heartbeats and calculated uptime and ping aggregates are permanently deleted.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -762,7 +762,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     if (confirmClear) {
         ConfirmDialog(
             "Clear all statistics?",
-            "Uptime and ping aggregates for every monitor will be recalculated from heartbeat history.",
+            "All heartbeat history and statistics for every monitor will be permanently deleted. Uptime and ping will restart from new heartbeats. This cannot be undone.",
             "Clear statistics",
             destructive = true,
             onDismiss = { confirmClear = false },

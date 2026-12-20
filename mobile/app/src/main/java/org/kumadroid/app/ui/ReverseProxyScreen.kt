@@ -44,7 +44,6 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
     val message by repository.cloudflaredMessage.collectAsStateWithLifecycle()
     val serverError by repository.cloudflaredError.collectAsStateWithLifecycle()
     val savedToken by repository.cloudflaredToken.collectAsStateWithLifecycle()
-    val settings by repository.settings.collectAsStateWithLifecycle()
     val status by repository.status.collectAsStateWithLifecycle()
 
     var token by remember { mutableStateOf("") }
@@ -53,8 +52,8 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
     var settingsReloadKey by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var askPassword by remember { mutableStateOf(false) }
+    var stopDisabledAuth by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
-    val disabledAuth = settings?.bool("disableAuth") == true
 
     LaunchedEffect(savedToken) {
         // Do not replace a token the user is currently typing when the server pushes an update.
@@ -102,18 +101,51 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
         }
     }
 
+    suspend fun performStop(secret: String) {
+        try {
+            repository.stopCloudflared(secret)
+            repository.notify("Cloudflare Tunnel stopped.")
+        } catch (e: Exception) {
+            error = e.message ?: "Could not stop cloudflared"
+        } finally {
+            busy = false
+        }
+    }
+
     fun stop(secret: String) {
+        if (busy) return
         busy = true
         error = ""
+        scope.launch { performStop(secret) }
+    }
+
+    fun requestStop() {
+        if (busy) return
+        val loaded = repository.settings.value
+        if (loaded != null) {
+            stopDisabledAuth = loaded.bool("disableAuth")
+            password = ""
+            askPassword = true
+            return
+        }
+        busy = true
+        error = ""
+        settingsLoadError = ""
         scope.launch {
-            try {
-                repository.stopCloudflared(secret)
-                repository.notify("Cloudflare Tunnel stopped.")
+            val loadedSettings = try {
+                repository.loadSettings()
             } catch (e: Exception) {
-                error = e.message ?: "Could not stop cloudflared"
-            } finally {
-                busy = false
+                settingsLoadError = e.message ?: "Could not load server settings"
+                null
             }
+            if (loadedSettings == null) {
+                busy = false
+                return@launch
+            }
+            stopDisabledAuth = loadedSettings.bool("disableAuth")
+            busy = false
+            password = ""
+            askPassword = true
         }
     }
 
@@ -152,12 +184,7 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
                     Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = {
-                            if (running) {
-                                if (repository.settings.value == null) settingsReloadKey++
-                                askPassword = true
-                            } else {
-                                start()
-                            }
+                            if (running) requestStop() else start()
                         },
                         enabled = !busy && (running || token.isNotBlank()),
                     ) {
@@ -235,19 +262,19 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
         var dialogError by remember { mutableStateOf("") }
         AlertInputDialog(
             title = "Stop cloudflared?",
-            message = if (disabledAuth) {
+            message = if (stopDisabledAuth) {
                 "The current tunnel connection will be closed."
             } else {
                 "The current connection may be lost if you use this tunnel. Enter your password to stop it."
             },
             value = password,
             onValueChange = { password = it; dialogError = "" },
-            password = !disabledAuth,
+            password = !stopDisabledAuth,
             error = dialogError,
             confirmLabel = "Stop",
             onDismiss = { askPassword = false; password = "" },
             onConfirm = {
-                if (!disabledAuth && password.isBlank()) {
+                if (!stopDisabledAuth && password.isBlank()) {
                     dialogError = "Password is required"
                 } else {
                     val secret = password

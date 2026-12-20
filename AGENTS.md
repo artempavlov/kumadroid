@@ -63,6 +63,17 @@ absolute paths into project configuration.
   profile's token when connecting or switching servers.
 - `KumaSocket` uses an unbounded event channel so `afterLogin` bursts on servers with many monitors
   never drop initial lists (`monitorList`, `statusPageList`, `notificationList`, `maintenanceList`).
+- Reply to the server's `initServerTimezone` event with the device's IANA time zone ID
+  (`ZoneId.systemDefault().id`); the server uses it when its time zone is not configured yet.
+- Uptime Kuma `clearStatistics` permanently deletes heartbeat history as well as calculated uptime
+  and ping statistics. The confirmation text must say so, and the repository clears its local
+  heartbeat/statistics maps after the acknowledgement.
+- Notification edit routes store only the notification ID in saveable navigation state. Load the
+  notification from repository state (`notifications`/`notificationsLoaded`); never serialize a
+  provider draft with secrets into `rememberSaveable` or `Nav` JSON.
+- Validate server URLs with `normalizeServerUrl` (HTTPS, valid host, no credentials/query/fragment)
+  and image URLs with `resolveImageUrl` (relative paths on the server or absolute HTTPS only).
+  Image downloads must not follow redirects.
 - Load editable status page config from Socket.IO `getStatusPage` (`toJSON`), not only
   `/api/status-page/:slug` (`toPublicJSON`), because the public endpoint omits `domainNameList`.
 - SFTP key authentication expects `sshAuthMethod = "privateKey"`, TCP `port` defaults

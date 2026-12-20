@@ -2,6 +2,7 @@ package org.kumadroid.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -305,7 +306,7 @@ internal fun notificationTypeLabel(type: String): String {
 }
 
 @Composable
-fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: (JSONObject?) -> Unit) {
+fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: (Long?) -> Unit) {
     val notifications by repository.notifications.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
@@ -367,7 +368,7 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
                             )
                         }
                     }
-                    IconButton(onClick = { onEdit(notification) }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
+                    IconButton(onClick = { onEdit(id) }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
                     IconButton(onClick = { deleting = notification }) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
                     }
@@ -430,32 +431,60 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
 }
 
 @Composable
-fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val draftError = remember(draft) {
-        if (draft == null) null else runCatching { JSONObject(draft) }.exceptionOrNull()?.let {
-            "Could not read notification draft: ${it.message ?: "invalid JSON"}"
+fun NotificationEditScreen(repository: KumaRepository, notificationId: Long?, onBack: () -> Unit) {
+    val notifications by repository.notifications.collectAsStateWithLifecycle()
+    val loaded by repository.notificationsLoaded.collectAsStateWithLifecycle()
+    if (notificationId == null) {
+        NotificationEditor(repository, null, emptyNotification(), onBack)
+        return
+    }
+    val source = notifications.firstOrNull { it.long("id") == notificationId }
+    if (source != null) {
+        NotificationEditor(repository, notificationId, source, onBack)
+        return
+    }
+    Column(Modifier.fillMaxSize()) {
+        TopBar("Edit notification", onBack = onBack)
+        if (loaded) {
+            EmptyState(
+                icon = Icons.Default.Notifications,
+                title = "Notification not found",
+                message = "This notification may have been deleted on the server.",
+                actionLabel = "Back",
+                onAction = onBack,
+            )
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
         }
     }
-    val invalidDraft = draft != null && draftError != null
-    val initial = remember(draft) {
-        if (invalidDraft) emptyNotification()
-        else draft?.let { runCatching { JSONObject(it) }.getOrNull() } ?: emptyNotification()
-    }
-    var config by remember(draft) { mutableStateOf(initial) }
-    var type by remember(draft) { mutableStateOf(initial.str("type", "telegram")) }
-    var name by remember(draft) { mutableStateOf(initial.str("name")) }
-    var active by remember(draft) { mutableStateOf(initial.bool("active", true)) }
-    var isDefault by remember(draft) { mutableStateOf(initial.bool("isDefault")) }
-    var applyExisting by remember(draft) { mutableStateOf(initial.bool("applyExisting")) }
-    var rawMode by remember(draft) { mutableStateOf(notificationFields[initial.str("type")].isNullOrEmpty()) }
-    var rawText by remember(draft) { mutableStateOf(initial.toString(2)) }
-    var error by remember(draft) { mutableStateOf(draftError ?: "") }
+}
+
+@Composable
+private fun NotificationEditor(
+    repository: KumaRepository,
+    notificationId: Long?,
+    source: JSONObject,
+    onBack: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val initial = remember(notificationId) { JSONObject(source.toString()) }
+    var config by remember(notificationId) { mutableStateOf(JSONObject(initial.toString())) }
+    var type by remember(notificationId) { mutableStateOf(initial.str("type", "telegram")) }
+    var name by remember(notificationId) { mutableStateOf(initial.str("name")) }
+    var active by remember(notificationId) { mutableStateOf(initial.bool("active", true)) }
+    var isDefault by remember(notificationId) { mutableStateOf(initial.bool("isDefault")) }
+    var applyExisting by remember(notificationId) { mutableStateOf(initial.bool("applyExisting")) }
+    var rawMode by remember(notificationId) { mutableStateOf(notificationFields[initial.str("type")].isNullOrEmpty()) }
+    var rawText by remember(notificationId) { mutableStateOf(initial.toString(2)) }
+    var error by remember(notificationId) { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf("") }
     var testOk by remember { mutableStateOf(false) }
     var showDiscard by remember { mutableStateOf(false) }
+    val isNew = notificationId == null
     val fields = notificationFields[type].orEmpty()
     val busy = saving || testing
 
@@ -520,7 +549,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
         ).joinToString("\u0000")
     }
 
-    val initialSnapshot = remember(draft) {
+    val initialSnapshot = remember(notificationId) {
         val initialType = initial.str("type", "telegram")
         val initialFields = notificationFields[initialType].orEmpty()
         val initialConfig = snapshotConfigFor(
@@ -579,14 +608,14 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
     }
 
     fun save() {
-        if (busy || name.isBlank() || invalidDraft) return
+        if (busy || name.isBlank()) return
         saving = true
         scope.launch {
             error = ""
             try {
                 val payload = configOrError() ?: return@launch
-                repository.saveNotification(payload, initial.optLong("id").takeIf { it > 0 })
-                repository.notify(if (draft == null) "Notification created." else "Notification saved.")
+                repository.saveNotification(payload, notificationId)
+                repository.notify(if (isNew) "Notification created." else "Notification saved.")
                 onBack()
             } catch (e: Exception) {
                 error = e.message ?: "Could not save notification"
@@ -597,7 +626,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
     }
 
     fun sendTest() {
-        if (busy || invalidDraft) return
+        if (busy) return
         testing = true
         scope.launch {
             error = ""
@@ -628,12 +657,12 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
 
     Column(Modifier.fillMaxSize()) {
         TopBar(
-            if (draft == null) "New notification" else "Edit notification",
+            if (isNew) "New notification" else "Edit notification",
             subtitle = notificationTypeLabel(type),
             onBack = { attemptBack() },
             actions = {
                 TextButton(
-                    enabled = name.isNotBlank() && !busy && !invalidDraft,
+                    enabled = name.isNotBlank() && !busy,
                     onClick = { save() },
                 ) { Text(if (saving) "Saving…" else "Save") }
             },
@@ -757,7 +786,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
-                            enabled = !busy && !invalidDraft,
+                            enabled = !busy,
                             onClick = { sendTest() },
                             modifier = Modifier.weight(1f),
                         ) {
@@ -768,7 +797,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
                             Text(if (testing) "Testing…" else "Send test")
                         }
                         Button(
-                            enabled = name.isNotBlank() && !busy && !invalidDraft,
+                            enabled = name.isNotBlank() && !busy,
                             onClick = { save() },
                             modifier = Modifier.weight(1f),
                         ) { Text(if (saving) "Saving…" else "Save") }

@@ -78,11 +78,16 @@ class AuditRegressionTest {
     }
 
     @Test
-    fun `day list parser rejects invalid and negative values`() {
+    fun `day list parser allows empty clear and rejects invalid values`() {
         val parsed = parseDayList("14, 7 14; 21")
         assertNotNull(parsed)
         assertEquals(listOf(7, 14, 21), (0 until parsed!!.length()).map { parsed.optInt(it) })
-        assertNull(parseDayList(""))
+        val empty = parseDayList("")
+        assertNotNull(empty)
+        assertEquals(0, empty!!.length())
+        val whitespace = parseDayList("  , ; \n ")
+        assertNotNull(whitespace)
+        assertEquals(0, whitespace!!.length())
         assertNull(parseDayList("7, -1"))
         assertNull(parseDayList("7, abc"))
     }

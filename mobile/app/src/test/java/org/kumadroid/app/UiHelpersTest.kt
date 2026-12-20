@@ -8,11 +8,15 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.kumadroid.app.data.KumaException
 import org.kumadroid.app.data.KumaSocket
 import org.kumadroid.app.data.MonitorCatalog
 import org.kumadroid.app.data.chromeTestMessage
+import org.kumadroid.app.data.normalizeServerUrl
+import org.kumadroid.app.data.resolveImageUrl
 import org.kumadroid.app.data.runtimeLabel
 import org.kumadroid.app.ui.formatMaintenanceTime
 import org.kumadroid.app.ui.humanInterval
@@ -55,14 +59,50 @@ class UiHelpersTest {
     }
 
     @Test
-    fun `remote browser URL validator accepts ws, wss, http and https endpoints`() {
+    fun `remote browser URL validator accepts only WebSocket endpoints`() {
         assertTrue(isValidRemoteBrowserUrl("ws://chrome:3000"))
         assertTrue(isValidRemoteBrowserUrl("wss://chrome.browserless.io?token=abc"))
-        assertTrue(isValidRemoteBrowserUrl("http://chrome:3000/playwright"))
-        assertTrue(isValidRemoteBrowserUrl("https://browser.example.com"))
+        assertFalse(isValidRemoteBrowserUrl("http://chrome:3000/playwright"))
+        assertFalse(isValidRemoteBrowserUrl("https://browser.example.com"))
         assertFalse(isValidRemoteBrowserUrl("ftp://chrome:3000"))
         assertFalse(isValidRemoteBrowserUrl("ws://"))
         assertFalse(isValidRemoteBrowserUrl(""))
+    }
+
+    @Test
+    fun `server URL validator normalizes HTTPS and rejects unsafe URLs`() {
+        assertEquals("https://kuma.example.com", normalizeServerUrl("  kuma.example.com  "))
+        assertEquals("https://kuma.example.com", normalizeServerUrl("https://kuma.example.com/"))
+        assertEquals(
+            "https://kuma.example.com:8443/kuma",
+            normalizeServerUrl("HTTPS://kuma.example.com:8443/kuma/"),
+        )
+        assertThrows(IllegalArgumentException::class.java) { normalizeServerUrl("") }
+        assertThrows(IllegalArgumentException::class.java) { normalizeServerUrl("https://") }
+        assertThrows(IllegalArgumentException::class.java) { normalizeServerUrl("http://kuma.example.com") }
+        assertThrows(IllegalArgumentException::class.java) { normalizeServerUrl("https://user:pass@kuma.example.com") }
+        assertThrows(IllegalArgumentException::class.java) { normalizeServerUrl("https://kuma.example.com/?next=/") }
+    }
+
+    @Test
+    fun `image URL resolver allows relative paths and absolute HTTPS only`() {
+        assertEquals(
+            "https://kuma.example.com/logo.png",
+            resolveImageUrl("https://kuma.example.com", "/logo.png").toString(),
+        )
+        assertEquals(
+            "https://cdn.example.com/a.png",
+            resolveImageUrl("https://kuma.example.com", "https://cdn.example.com/a.png").toString(),
+        )
+        assertThrows(KumaException::class.java) {
+            resolveImageUrl("https://kuma.example.com", "http://cdn.example.com/a.png")
+        }
+        assertThrows(KumaException::class.java) {
+            resolveImageUrl("https://kuma.example.com", "data:image/svg+xml,<svg/>")
+        }
+        assertThrows(KumaException::class.java) {
+            resolveImageUrl("https://kuma.example.com", "https://user:pass@cdn.example.com/a.png")
+        }
     }
 
     @Test

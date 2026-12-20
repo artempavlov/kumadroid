@@ -18,7 +18,7 @@ sealed class Screen {
 
     data object Tags : Screen()
     data object Notifications : Screen()
-    data class NotificationEdit(val draft: String? = null) : Screen()
+    data class NotificationEdit(val notificationId: Long? = null) : Screen()
     data object ApiKeys : Screen()
     data object Appearance : Screen()
     data object DockerHosts : Screen()
@@ -79,7 +79,7 @@ class Navigator(start: Screen = Screen.Dashboard) {
 
 /**
  * Compact stable Compose saveable key for a screen. Derived from route type and
- * ids only, so large NotificationEdit draft JSON never becomes a state key.
+ * ids only, so notification routes never embed provider JSON in state keys.
  */
 fun Screen.stateKey(): String = when (this) {
     Screen.Dashboard -> "dashboard"
@@ -101,7 +101,7 @@ fun Screen.stateKey(): String = when (this) {
     is Screen.MonitorDetail -> "monitorDetail:$id"
     is Screen.MonitorEdit -> "monitorEdit:${id ?: ""}:${parent ?: ""}:${cloneFrom ?: ""}"
     is Screen.MonitorEvents -> "monitorEvents:$id:$important"
-    is Screen.NotificationEdit -> "notificationEdit:${draft?.hashCode() ?: 0}"
+    is Screen.NotificationEdit -> "notificationEdit:${notificationId ?: "new"}"
     is Screen.StatusPageEdit -> "statusPageEdit:$slug"
     is Screen.PublicStatusPage -> "publicStatusPage:$slug"
     is Screen.Incidents -> "incidents:$slug"
@@ -156,7 +156,7 @@ private fun Screen.toJson(): JSONObject = JSONObject().apply {
         }
         is Screen.MonitorEvents -> put("kind", "monitorEvents").put("id", id).put("important", important)
         is Screen.NotificationEdit -> put("kind", "notificationEdit").apply {
-            draft?.let { put("draft", it) }
+            notificationId?.let { put("id", it) }
         }
         is Screen.StatusPageEdit -> put("kind", "statusPageEdit").put("slug", slug)
         is Screen.PublicStatusPage -> put("kind", "publicStatusPage").put("slug", slug)
@@ -192,7 +192,7 @@ private fun JSONObject.toScreen(): Screen? = when (optString("kind")) {
         cloneFrom = optionalLong("cloneFrom"),
     )
     "monitorEvents" -> Screen.MonitorEvents(optLong("id"), optBoolean("important"))
-    "notificationEdit" -> Screen.NotificationEdit(if (has("draft") && !isNull("draft")) optString("draft") else null)
+    "notificationEdit" -> Screen.NotificationEdit(notificationIdForRestore())
     "statusPageEdit" -> Screen.StatusPageEdit(optString("slug"))
     "publicStatusPage" -> Screen.PublicStatusPage(optString("slug"))
     "incidents" -> Screen.Incidents(optString("slug"))
@@ -206,10 +206,15 @@ private fun JSONObject.toScreen(): Screen? = when (optString("kind")) {
 private fun JSONObject.optionalLong(key: String): Long? =
     if (has(key) && !isNull(key)) optLong(key) else null
 
-fun notificationDraft(json: JSONObject?): String? = json?.toString()
-
-fun parseDraft(value: String?): JSONObject? = value?.let {
-    runCatching { JSONObject(it) }.getOrNull()
+/**
+ * Restores ID-only routes directly. Older saved states may still contain a full
+ * draft JSON; only its numeric ID is read and the draft is discarded.
+ */
+private fun JSONObject.notificationIdForRestore(): Long? {
+    optionalLong("id")?.takeIf { it > 0 }?.let { return it }
+    if (!has("draft") || isNull("draft")) return null
+    val draft = runCatching { JSONObject(optString("draft")) }.getOrNull() ?: return null
+    return draft.optionalLong("id")?.takeIf { it > 0 }
 }
 
 fun humanInterval(seconds: Int): String {

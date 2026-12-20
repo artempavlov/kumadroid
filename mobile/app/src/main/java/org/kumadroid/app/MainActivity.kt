@@ -300,11 +300,11 @@ private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar
                     Screen.Notifications -> NotificationsScreen(
                         repository = repository,
                         onBack = { navigator.pop() },
-                        onEdit = { navigator.push(Screen.NotificationEdit(it?.toString())) },
+                        onEdit = { navigator.push(Screen.NotificationEdit(it)) },
                     )
                     is Screen.NotificationEdit -> NotificationEditScreen(
                         repository = repository,
-                        draft = (current as Screen.NotificationEdit).draft,
+                        notificationId = (current as Screen.NotificationEdit).notificationId,
                         onBack = { navigator.pop() },
                     )
                     Screen.ApiKeys -> SubSettingsScreen(repository, SubSettingsScreen.Kind.ApiKeys, { navigator.pop() })

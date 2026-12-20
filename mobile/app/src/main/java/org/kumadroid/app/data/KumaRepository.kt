@@ -22,6 +22,8 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -36,6 +38,53 @@ data class ServerProfile(
     val insecure: Boolean,
 )
 
+internal fun normalizeServerUrl(raw: String): String {
+    val value = raw.trim()
+    if (value.isEmpty()) throw IllegalArgumentException("Enter the server URL")
+    if (!value.contains("://") &&
+        (value.startsWith("http:", ignoreCase = true) ||
+            value.startsWith("https:", ignoreCase = true) ||
+            value.startsWith("ws:", ignoreCase = true) ||
+            value.startsWith("wss:", ignoreCase = true))
+    ) {
+        throw IllegalArgumentException("Invalid server URL")
+    }
+    val candidate = if (value.contains("://")) value else "https://$value"
+    if (!candidate.startsWith("https://", ignoreCase = true)) {
+        throw IllegalArgumentException("Only HTTPS server URLs are supported")
+    }
+    val url = ("https://" + candidate.substring(8)).toHttpUrlOrNull()
+        ?: throw IllegalArgumentException("Invalid server URL")
+    if (!url.isHttps || url.host.isBlank()) {
+        throw IllegalArgumentException("Invalid server URL")
+    }
+    if (url.username.isNotEmpty() || url.password.isNotEmpty()) {
+        throw IllegalArgumentException("Server URL must not include credentials")
+    }
+    if (url.encodedQuery != null || url.encodedFragment != null) {
+        throw IllegalArgumentException("Server URL must not include a query or fragment")
+    }
+    return url.toString().trimEnd('/')
+}
+
+internal fun resolveImageUrl(serverUrl: String, path: String): HttpUrl {
+    val value = path.trim()
+    if (value.isEmpty()) throw KumaException("Image URL is empty")
+    val candidate = when {
+        value.startsWith("https://", ignoreCase = true) -> "https://" + value.substring(8)
+        value.contains("://") || value.startsWith("data:", ignoreCase = true) -> {
+            throw KumaException("Only HTTPS images are supported")
+        }
+        else -> normalizeServerUrl(serverUrl).trimEnd('/') + "/" + value.trimStart('/')
+    }
+    val url = candidate.toHttpUrlOrNull() ?: throw KumaException("Invalid image URL")
+    if (!url.isHttps || url.host.isBlank()) throw KumaException("Only HTTPS images are supported")
+    if (url.username.isNotEmpty() || url.password.isNotEmpty()) {
+        throw KumaException("Image URL must not include credentials")
+    }
+    return url
+}
+
 class KumaRepository(private val context: Context) {
 
     private val job = SupervisorJob()
@@ -46,7 +95,8 @@ class KumaRepository(private val context: Context) {
 
     val editingServerFlow = MutableStateFlow(false)
     val profiles = MutableStateFlow<List<ServerProfile>>(emptyList())
-    private var activeProfileId: String = ""
+    private val _activeProfileId = MutableStateFlow("")
+    val activeProfileId: StateFlow<String> = _activeProfileId
 
     @Volatile
     var serverUrl: String = prefs.getString("baseUrl", "") ?: ""
@@ -89,6 +139,7 @@ class KumaRepository(private val context: Context) {
     val monitors = MutableStateFlow<List<Monitor>>(emptyList())
     val tags = MutableStateFlow<List<Tag>>(emptyList())
     val notifications = MutableStateFlow<List<JSONObject>>(emptyList())
+    val notificationsLoaded = MutableStateFlow(false)
     val maintenances = MutableStateFlow<List<Maintenance>>(emptyList())
     val statusPages = MutableStateFlow<List<StatusPage>>(emptyList())
     val apiKeys = MutableStateFlow<List<JSONObject>>(emptyList())
@@ -121,6 +172,7 @@ class KumaRepository(private val context: Context) {
 
     private var monitorRevision = 0L
     private val autoLoginGeneration = AtomicLong(0L)
+    private val temporaryStatusPageId = AtomicLong(0L)
     private var cloudflaredJoined = false
 
     init {
@@ -175,33 +227,40 @@ class KumaRepository(private val context: Context) {
         }
         prefs.edit()
             .putString("profiles_json", array.toString())
-            .putString("active_server_id", activeProfileId)
+            .putString("active_server_id", _activeProfileId.value)
             .apply()
     }
 
     private fun initializeProfiles() {
-        val list = runCatching { parseProfiles(prefs.getString("profiles_json", null)) }
+        val rawProfiles = prefs.getString("profiles_json", null)
+        val list = runCatching { parseProfiles(rawProfiles) }
             .getOrDefault(emptyList())
             .toMutableList()
-        if (list.isEmpty()) {
+        if (list.isEmpty() && rawProfiles == null) {
             val legacyUrl = prefs.getString("baseUrl", "")?.trim().orEmpty()
             if (legacyUrl.isNotBlank()) {
                 val id = UUID.randomUUID().toString()
                 list += ServerProfile(id, legacyUrl, prefs.getBoolean("allowInsecure", false))
-                activeProfileId = id
+                _activeProfileId.value = id
                 val legacyToken = prefs.getString("token", null)?.takeIf { it.isNotBlank() }
                 val legacyUsername = prefs.getString("username", null)?.takeIf { it.isNotBlank() }
                 val tokenSaved = legacyToken == null || secretStore.write("token_$id", legacyToken)
                 val usernameSaved = legacyUsername == null || secretStore.write("username_$id", legacyUsername)
                 if (tokenSaved && usernameSaved) {
-                    prefs.edit().remove("token").remove("username").apply()
+                    prefs.edit()
+                        .remove("token")
+                        .remove("username")
+                        .remove("baseUrl")
+                        .remove("allowInsecure")
+                        .apply()
                 } else {
+                    prefs.edit().remove("baseUrl").remove("allowInsecure").apply()
                     notify("Could not securely save the existing session credentials. Sign in again if needed.")
                 }
             }
         }
         profiles.value = list
-        activeProfileId = prefs.getString("active_server_id", null)
+        _activeProfileId.value = prefs.getString("active_server_id", null)
             ?.takeIf { id -> list.any { it.id == id } }
             ?: list.firstOrNull()?.id.orEmpty()
         persistProfiles()
@@ -211,7 +270,7 @@ class KumaRepository(private val context: Context) {
     }
 
     private fun applyActiveProfile() {
-        val profile = profiles.value.firstOrNull { it.id == activeProfileId }
+        val profile = profiles.value.firstOrNull { it.id == _activeProfileId.value }
         serverUrl = profile?.url.orEmpty()
         serverUrlFlow.value = serverUrl
         allowInsecureTls = profile?.insecure == true
@@ -221,23 +280,25 @@ class KumaRepository(private val context: Context) {
 
     private fun saveTokenSecret(value: String?) {
         token = value
-        if (activeProfileId.isNotBlank() && !secretStore.write("token_$activeProfileId", value)) {
+        val profileId = _activeProfileId.value
+        if (profileId.isNotBlank() && !secretStore.write("token_$profileId", value)) {
             notify("Could not save the session token securely.")
         }
     }
 
     private fun saveUsernameSecret(value: String) {
         username.value = value
-        if (activeProfileId.isNotBlank() && !secretStore.write("username_$activeProfileId", value)) {
+        val profileId = _activeProfileId.value
+        if (profileId.isNotBlank() && !secretStore.write("username_$profileId", value)) {
             notify("Could not save the account username.")
         }
     }
 
     fun configureServer(url: String, insecure: Boolean) {
-        val normalized = normalizeUrl(url)
+        val normalized = normalizeServerUrl(url)
         val existing = profiles.value.firstOrNull { it.url.equals(normalized, ignoreCase = true) }
         val selectedId = existing?.id ?: UUID.randomUUID().toString()
-        val switchingProfile = selectedId != activeProfileId
+        val switchingProfile = selectedId != _activeProfileId.value
         if (switchingProfile) {
             cancelTokenLogin()
             loggedIn.value = false
@@ -250,7 +311,7 @@ class KumaRepository(private val context: Context) {
         } else {
             profiles.value = profiles.value + ServerProfile(selectedId, normalized, insecure)
         }
-        activeProfileId = selectedId
+        _activeProfileId.value = selectedId
         persistProfiles()
         val tlsChanged = httpInsecureTls != insecure
         applyActiveProfile()
@@ -264,7 +325,7 @@ class KumaRepository(private val context: Context) {
         reconnectJob?.cancel()
         socket.disconnect()
         editingServerFlow.value = false
-        activeProfileId = profile.id
+        _activeProfileId.value = profile.id
         persistProfiles()
         clearServerState()
         applyActiveProfile()
@@ -280,13 +341,13 @@ class KumaRepository(private val context: Context) {
         profiles.value = remaining
         secretStore.remove("token_$id")
         secretStore.remove("username_$id")
-        if (id == activeProfileId) {
+        if (id == _activeProfileId.value) {
             if (remaining.isNotEmpty()) {
-                activeProfileId = remaining.first().id
+                _activeProfileId.value = remaining.first().id
                 persistProfiles()
-                switchServer(activeProfileId)
+                switchServer(_activeProfileId.value)
             } else {
-                activeProfileId = ""
+                _activeProfileId.value = ""
                 persistProfiles()
                 manualDisconnect = true
                 cancelTokenLogin()
@@ -295,7 +356,12 @@ class KumaRepository(private val context: Context) {
                 token = null
                 username.value = ""
                 loggedIn.value = false
+                serverUrl = ""
+                serverUrlFlow.value = ""
+                allowInsecureTls = false
                 clearServerState()
+                recomputeHttpClient()
+                prefs.edit().remove("baseUrl").remove("allowInsecure").apply()
             }
         } else {
             persistProfiles()
@@ -365,6 +431,7 @@ class KumaRepository(private val context: Context) {
         monitors.value = emptyList()
         tags.value = emptyList()
         notifications.value = emptyList()
+        notificationsLoaded.value = false
         maintenances.value = emptyList()
         statusPages.value = emptyList()
         apiKeys.value = emptyList()
@@ -496,6 +563,13 @@ class KumaRepository(private val context: Context) {
                     timezone = obj.str("serverTimezone"),
                     raw = obj,
                 )
+            }
+            "initServerTimezone" -> {
+                scope.launch {
+                    runCatching {
+                        socket.emit("initServerTimezone", java.time.ZoneId.systemDefault().id)
+                    }
+                }
             }
             "setup", "needSetup" -> {
                 val shouldSetup = if (name == "needSetup") args.optBoolean(0, false) else true
@@ -689,8 +763,13 @@ class KumaRepository(private val context: Context) {
                 maintenances.value = list.sortedBy { it.title.lowercase() }
             }
             "notificationList" -> {
-                val array = args.optJSONArray(0) ?: return
+                val array = args.optJSONArray(0)
+                if (array == null) {
+                    notificationsLoaded.value = true
+                    return
+                }
                 notifications.value = (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::normalizeNotification) }
+                notificationsLoaded.value = true
             }
             "statusPageList" -> {
                 val obj = args.optJSONObject(0) ?: return
@@ -1033,7 +1112,7 @@ class KumaRepository(private val context: Context) {
         runCatching { upsertStatusPage(createdSlug) }.onFailure {
             statusPages.update { current ->
                 val filtered = current.filterNot { it.slug.equals(createdSlug, ignoreCase = true) }
-                (filtered + StatusPage(0, JSONObject().put("slug", createdSlug).put("title", title)))
+                (filtered + StatusPage(temporaryStatusPageId.decrementAndGet(), JSONObject().put("slug", createdSlug).put("title", title)))
                     .sortedBy { it.title.lowercase() }
             }
             notify("Status page created, but the list could not be refreshed.")
@@ -1079,14 +1158,14 @@ class KumaRepository(private val context: Context) {
         // so both normal auth and disableAuth sessions reflect title/slug changes immediately.
         val nextSlug = config.str("slug", slug)
         runCatching { upsertStatusPage(nextSlug, previousSlug = slug) }.onFailure {
-            val id = config.long("id")
+            val pageId = config.long("id").takeIf { it > 0 } ?: temporaryStatusPageId.decrementAndGet()
             statusPages.update { current ->
                 val filtered = current.filterNot {
-                    (id > 0 && it.id == id) ||
+                    (pageId > 0 && it.id == pageId) ||
                         it.slug.equals(slug, ignoreCase = true) ||
                         it.slug.equals(nextSlug, ignoreCase = true)
                 }
-                (filtered + StatusPage(id, JSONObject(config.toString())))
+                (filtered + StatusPage(pageId, JSONObject(config.toString())))
                     .sortedBy { it.title.lowercase() }
             }
             notify("Status page saved, but the list could not be refreshed.")
@@ -1095,20 +1174,21 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun fetchImage(path: String): ByteArray = withContext(Dispatchers.IO) {
-        val url = when {
-            path.startsWith("https://", ignoreCase = true) -> path
-            path.contains("://") -> throw KumaException("Only HTTPS images are supported")
-            else -> normalizeUrl(serverUrl).trimEnd('/') + "/" + path.trimStart('/')
-        }
+        val url = resolveImageUrl(serverUrl, path)
         val request = Request.Builder().url(url).get().build()
-        http.newCall(request).execute().use { response ->
+        val noRedirectClient = http.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        noRedirectClient.newCall(request).execute().use { response ->
+            if (response.code in 300..399) throw KumaException("Image redirects are not allowed")
             if (!response.isSuccessful) throw KumaException("Image not available (${response.code})")
             response.body?.bytes() ?: throw KumaException("Empty image response")
         }
     }
 
     suspend fun fetchStatusPageData(slug: String): JSONObject = withContext(Dispatchers.IO) {
-        val base = normalizeUrl(serverUrl).trimEnd('/')
+        val base = normalizeServerUrl(serverUrl).trimEnd('/')
         val request = Request.Builder().url("$base/api/status-page/$slug").get().build()
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
@@ -1118,7 +1198,7 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun fetchStatusPageHeartbeats(slug: String): JSONObject = withContext(Dispatchers.IO) {
-        val base = normalizeUrl(serverUrl).trimEnd('/')
+        val base = normalizeServerUrl(serverUrl).trimEnd('/')
         val request = Request.Builder().url("$base/api/status-page/heartbeat/$slug").get().build()
         http.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
@@ -1233,6 +1313,8 @@ class KumaRepository(private val context: Context) {
 
     suspend fun clearStatistics() {
         ensureOk(socket.requestObject("clearStatistics", timeoutMs = 120_000))
+        heartbeats.value = emptyMap()
+        importantBeats.value = emptyMap()
         avgPing.value = emptyMap()
         uptime.value = emptyMap()
     }
@@ -1384,16 +1466,6 @@ class KumaRepository(private val context: Context) {
             "tagNotFound" -> "Tag not found."
             else -> message.ifBlank { fallback }
         }
-    }
-
-    internal fun normalizeUrl(raw: String): String {
-        val value = raw.trim()
-        if (value.isEmpty()) return value
-        val candidate = if (value.contains("://")) value else "https://$value"
-        if (!candidate.startsWith("https://", ignoreCase = true)) {
-            throw IllegalArgumentException("Only HTTPS server URLs are supported")
-        }
-        return ("https://" + candidate.substring(8)).trimEnd('/')
     }
 
     suspend fun joinCloudflared() {

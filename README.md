@@ -52,9 +52,11 @@ Android Keystore. It does not store your password.
   last-heartbeat mode, footer and one-sided maintenance dates. Edit their groups, theme, logo URL,
   custom CSS, analytics, footer, and domain names.
 - Post, edit, resolve, pin, or delete incidents.
-- Manage tags, Docker hosts, proxies, and remote browsers. Configure notification providers and
-  send test messages. Settings has sections for appearance, general preferences, data, and
-  security. It also includes a reverse proxy guide and an About screen.
+- Manage tags, Docker hosts, proxies, and remote browsers (WebSocket `ws://`/`wss://` endpoints).
+  Configure notification providers and send test messages. Settings has sections for appearance,
+  general preferences, data, and security. Clearing statistics in Data permanently deletes
+  heartbeat history and calculated uptime and ping statistics. Settings also includes a reverse
+  proxy guide and an About screen.
 - Change your password, turn TOTP on or off, and manage server-side API keys.
 
 ### Monitor editor
@@ -110,10 +112,10 @@ cd mobile
 ```
 
 Unit tests cover status/count precedence, maintenance badge labels, password and settings
-validation, JSON normalization, monitor defaults, push-token generation, model mapping, and
-monitor-type contracts. They are unit/model/helper tests; there is no instrumented or fake-server
-integration suite. GitHub Actions runs the same checks on pull requests and before publishing
-releases.
+validation, server and image URL validation, notification route serialization, JSON normalization,
+monitor defaults, push-token generation, model mapping, and monitor-type contracts. They are
+unit/model/helper tests; there is no instrumented or fake-server integration suite. GitHub Actions
+runs the same checks on pull requests and before publishing releases.
 
 ## Release
 
