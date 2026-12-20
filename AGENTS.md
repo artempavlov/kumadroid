@@ -12,6 +12,12 @@ server's own Socket.IO and REST APIs. There is no application backend and no loc
 - `.github/workflows/release.yml` — signed release on each `main` push and on `v*` tags.
 - `opencode.json` — local `mobile-mcp` server configuration.
 
+## Versioning
+
+Bump the app version on every update in the same task: increment `versionCode` and `versionName`
+in `mobile/app/build.gradle.kts`, and bump the release tag/CI version when publishing. Never ship
+app changes under the previous version.
+
 ## Commands
 
 Run from the repository root with JDK 17 and Android SDK 35 installed:
@@ -98,8 +104,7 @@ breaks upgrades for every installed copy.
 Every push to `main` publishes a release tagged `v<base>-main.<short sha>`. Pushing a `vX.Y.Z`
 tag publishes a stable release. The workflow injects `versionName` from the tag and `versionCode`
 from the workflow run number through the `kumadroid.versionName` and `kumadroid.versionCode` Gradle
-properties. Bump the fallback `versionCode` and `versionName` in `mobile/app/build.gradle.kts` on
-every app update.
+properties.
 
 ## Verification
 
