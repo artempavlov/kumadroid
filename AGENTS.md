@@ -10,7 +10,6 @@ server's own Socket.IO and REST APIs. There is no application backend and no loc
 - `mobile/` — Android app (Kotlin, Compose, OkHttp).
 - `.github/workflows/android.yml` — unit tests, lint, and debug APK build for pull requests.
 - `.github/workflows/release.yml` — signed release on each `main` push and on `v*` tags.
-- `opencode.json` — local `mobile-mcp` server configuration.
 
 ## Versioning
 
@@ -60,8 +59,8 @@ absolute paths into project configuration.
 - The server may return SQLite booleans as `1`/`0` or strings. Use the tolerant helpers in
   `KumaModels.kt` instead of `JSONObject.getBoolean()`.
 - Push monitors need a 32-character `pushToken`; the server does not generate one for clients.
-- A session token belongs to one server. `KumaRepository.configureServer` clears the stored token
-  when the server address changes, so it is never replayed against a different host.
+- A session token belongs to one server profile. `KumaRepository` loads only the active
+  profile's token when connecting or switching servers.
 - `KumaSocket` uses an unbounded event channel so `afterLogin` bursts on servers with many monitors
   never drop initial lists (`monitorList`, `statusPageList`, `notificationList`, `maintenanceList`).
 - Load editable status page config from Socket.IO `getStatusPage` (`toJSON`), not only
@@ -101,7 +100,7 @@ GitHub Actions reads the same values from the `KEYSTORE_BASE64`, `KEYSTORE_PASSW
 and `KEY_PASSWORD` repository secrets. Never commit the keystore or its passwords. Losing the key
 breaks upgrades for every installed copy.
 
-Every push to `main` publishes a release tagged `v<base>-main.<short sha>`. Pushing a `vX.Y.Z`
+Every push to `main` publishes a prerelease tagged `v<base>-main.<short sha>`. Pushing a `vX.Y.Z`
 tag publishes a stable release. The workflow injects `versionName` from the tag and `versionCode`
 from the workflow run number through the `kumadroid.versionName` and `kumadroid.versionCode` Gradle
 properties.
@@ -110,8 +109,8 @@ properties.
 
 The intended end-to-end path is:
 
-1. Start a disposable Uptime Kuma instance and complete the setup wizard.
-2. Start a redroid/Android emulator visible to `mobile-mcp`.
+1. Start a disposable Uptime Kuma instance with HTTPS and complete the setup wizard.
+2. Start a redroid/Android emulator reachable via ADB.
 3. Install the debug APK and drive the real UI through all changed screens.
 4. Verify server-side effects (monitor rows, heartbeats, status pages, maintenance windows) as
    well as the UI.
@@ -120,7 +119,7 @@ The intended end-to-end path is:
 Local test instance used during development (example values; keep real connection details out of
 the repository):
 
-- Uptime Kuma: `http://<host>:<port>`
+- Uptime Kuma: `https://<host>:<port>`
 - Login: `admin` / `<test password>`
 - Device: redroid exposed at `localhost:40050`
 
