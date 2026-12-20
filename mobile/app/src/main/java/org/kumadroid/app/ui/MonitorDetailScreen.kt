@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -96,6 +97,96 @@ internal fun mergeMonitorBeatsForPeriod(
                 "${it.retries}|${it.duration}|${it.downCount}|${it.response}"
         }
         .sortedBy { it.timeMillis }
+}
+
+/**
+ * One server-side uptime bucket. `up`/`down` are heartbeat counts, not
+ * status codes; `avgPing` is null when the bucket had no successful checks.
+ */
+internal data class PingChartPoint(
+    val timestamp: Long,
+    val avgPing: Double?,
+    val minPing: Double?,
+    val maxPing: Double?,
+    val up: Double,
+    val down: Double,
+    val maintenance: Double,
+) {
+    val statusCount: Double get() = down + maintenance
+    val hasPing: Boolean get() = up > 0.0 && avgPing != null && avgPing.isFinite()
+}
+
+internal data class PingChartData(
+    val points: List<PingChartPoint>,
+    val bucketSeconds: Long,
+    val gapThresholdSeconds: Long,
+    val maxAveragePing: Double,
+    val averagePing: Double?,
+    val minPing: Double?,
+    val maxPing: Double?,
+) {
+    val hasData: Boolean get() = points.isNotEmpty()
+    val hasPing: Boolean get() = points.any { it.hasPing }
+}
+
+/**
+ * Normalizes the newest-first, sparse server response into an ascending,
+ * time-positioned series. Empty buckets are omitted (as upstream PingChart
+ * does), and ping metrics only use buckets that actually contain successful
+ * checks. Zero `avgPing` values for down/maintenance buckets are not pings.
+ */
+internal fun pingChartData(
+    raw: List<JSONObject>,
+    periodHours: Int,
+    monitorIntervalSeconds: Int = 60,
+): PingChartData {
+    val bucketSeconds = when {
+        periodHours <= 24 -> 60L
+        periodHours <= 720 -> 3_600L
+        else -> 86_400L
+    }
+    val points = raw.mapNotNull { obj ->
+        val rawTimestamp = obj.long("timestamp", 0L)
+        val timestamp = if (rawTimestamp > 10_000_000_000L) rawTimestamp / 1_000L else rawTimestamp
+        if (timestamp <= 0L) return@mapNotNull null
+        val up = (obj.dbl("up") ?: 0.0).coerceAtLeast(0.0)
+        val down = (obj.dbl("down") ?: 0.0).coerceAtLeast(0.0)
+        val maintenance = if (obj.has("maintenance") && !obj.isNull("maintenance")) {
+            (obj.dbl("maintenance") ?: 0.0).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+        if (up == 0.0 && down == 0.0 && maintenance == 0.0) return@mapNotNull null
+        PingChartPoint(
+            timestamp = timestamp,
+            avgPing = obj.dbl("avgPing")?.takeIf { it.isFinite() },
+            minPing = obj.dbl("minPing")?.takeIf { it.isFinite() },
+            maxPing = obj.dbl("maxPing")?.takeIf { it.isFinite() },
+            up = up,
+            down = down,
+            maintenance = maintenance,
+        )
+    }.sortedBy { it.timestamp }
+
+    val pingPoints = points.filter { it.hasPing }
+    val totalUp = pingPoints.sumOf { it.up }
+    val averagePing = if (totalUp > 0.0) {
+        pingPoints.sumOf { it.avgPing!! * it.up } / totalUp
+    } else {
+        null
+    }
+    return PingChartData(
+        points = points,
+        bucketSeconds = bucketSeconds,
+        gapThresholdSeconds = maxOf(
+            if (periodHours <= 24) 600L else 36_000L,
+            monitorIntervalSeconds.coerceAtLeast(1).toLong() * 10L,
+        ),
+        maxAveragePing = pingPoints.mapNotNull { it.avgPing }.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0,
+        averagePing = averagePing,
+        minPing = pingPoints.mapNotNull { it.minPing }.minOrNull(),
+        maxPing = pingPoints.mapNotNull { it.maxPing }.maxOrNull(),
+    )
 }
 
 /** Counts leaf monitor descendants under [rootId]; groups are containers, not monitors. */
@@ -184,6 +275,9 @@ fun MonitorDetailScreen(
     var error by remember { mutableStateOf("") }
     var historyError by remember { mutableStateOf("") }
     var chartError by remember { mutableStateOf("") }
+    var chartLoading by remember { mutableStateOf(true) }
+    var chartReloadKey by remember { mutableIntStateOf(0) }
+    var chartPeriodLoaded by remember { mutableIntStateOf(0) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -292,15 +386,30 @@ fun MonitorDetailScreen(
             loadingHistory = false
         }
     }
-    LaunchedEffect(monitorId, chartHours) {
-        chart = emptyList()
+    LaunchedEffect(monitorId, chartHours, chartReloadKey) {
+        if (chartPeriodLoaded != chartHours) {
+            chart = emptyList()
+            chartPeriodLoaded = 0
+        }
+        chartLoading = true
         chartError = ""
         try {
             chart = repository.getChartData(monitorId, chartHours)
+            chartPeriodLoaded = chartHours
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             chartError = e.message ?: "Could not load chart"
+        } finally {
+            chartLoading = false
+        }
+    }
+    // Match the web dashboard's five-minute chart refresh. The loaded data
+    // stays visible while a silent refresh is in flight.
+    LaunchedEffect(monitorId, chartHours) {
+        while (true) {
+            delay(5 * 60_000L)
+            chartReloadKey++
         }
     }
 
@@ -327,6 +436,7 @@ fun MonitorDetailScreen(
     val uptime30 = uptime["${monitorId}_720"]
     val uptime1y = uptime["${monitorId}_1y"]
     val importantForMonitor = important[monitorId].orEmpty()
+    val chartData = pingChartData(chart, chartHours, monitor.interval)
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -640,11 +750,7 @@ fun MonitorDetailScreen(
                         Text("Response time", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.weight(1f))
                         Text(
-                            if (chart.isEmpty()) {
-                                ""
-                            } else {
-                                chartPeriods.firstOrNull { it.hours == chartHours }?.label ?: "${chartHours}h"
-                            },
+                            chartPeriods.firstOrNull { it.hours == chartHours }?.label ?: "${chartHours}h",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -659,14 +765,43 @@ fun MonitorDetailScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    PingChart(chart, 190)
-                    val avg = chart.mapNotNull { it.dbl("avgPing") }.takeIf { it.isNotEmpty() }?.average()
-                    val min = chart.mapNotNull { it.dbl("minPing") }.minOrNull()
-                    val max = chart.mapNotNull { it.dbl("maxPing") }.maxOrNull()
+                    if (chartLoading && chart.isNotEmpty()) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth(), color = KumaColors.Brand)
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    if (chartError.isNotBlank()) {
+                        InfoBanner(chartError, tone = KumaColors.Down)
+                        TextButton(
+                            onClick = { chartReloadKey++ },
+                            enabled = !chartLoading,
+                        ) { Text("Retry chart") }
+                    }
+                    when {
+                        chartLoading && chart.isEmpty() -> Text(
+                            "Loading response time…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 16.dp),
+                        )
+                        chart.isNotEmpty() -> PingChart(chart, chartHours, monitor.interval, 190)
+                        chartError.isBlank() -> PingChart(chart, chartHours, monitor.interval, 190)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricTile("Avg", avg?.let { "${it.toInt()} ms" } ?: "—", Modifier.weight(1f))
-                        MetricTile("Min", min?.let { "${it.toInt()} ms" } ?: "—", Modifier.weight(1f))
-                        MetricTile("Max", max?.let { "${it.toInt()} ms" } ?: "—", Modifier.weight(1f))
+                        MetricTile(
+                            "Avg",
+                            chartData.averagePing?.let { "${it.toInt()} ms" } ?: "—",
+                            Modifier.weight(1f),
+                        )
+                        MetricTile(
+                            "Min",
+                            chartData.minPing?.let { "${it.toInt()} ms" } ?: "—",
+                            Modifier.weight(1f),
+                        )
+                        MetricTile(
+                            "Max",
+                            chartData.maxPing?.let { "${it.toInt()} ms" } ?: "—",
+                            Modifier.weight(1f),
+                        )
                     }
                 }
             }

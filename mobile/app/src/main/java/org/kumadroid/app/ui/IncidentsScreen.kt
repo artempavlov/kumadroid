@@ -92,6 +92,8 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
     var nextCursor by remember { mutableStateOf<String?>(null) }
     var hasMore by remember { mutableStateOf(false) }
     var acting by remember { mutableStateOf(false) }
+    var lastLoadCursor by remember { mutableStateOf<String?>(null) }
+    var lastLoadAppend by remember { mutableStateOf(false) }
     val operationMutex = remember { Mutex() }
     var operationGeneration by remember { mutableIntStateOf(0) }
 
@@ -127,6 +129,8 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
         if (loading || acting || savingEditor) return
         val token = ++operationGeneration
         loading = true
+        lastLoadCursor = cursor
+        lastLoadAppend = append
         scope.launch {
             loadLocked(cursor, append, token, "Could not load incidents")
         }
@@ -159,6 +163,10 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
                     if (token != operationGeneration) return@withLock
                     error = ""
                     onSuccess?.invoke()
+                    // A post-mutation refresh always reloads the first page, so
+                    // a failed refresh must not retry a stale pagination cursor.
+                    lastLoadCursor = null
+                    lastLoadAppend = false
                     try {
                         fetchAndApply(null, append = false, token = token)
                     } catch (e: CancellationException) {
@@ -181,6 +189,8 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
         nextCursor = null
         hasMore = false
         error = ""
+        lastLoadCursor = null
+        lastLoadAppend = false
         try {
             operationMutex.withLock {
                 if (token != operationGeneration) return@withLock
@@ -217,7 +227,20 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
             )
         }
         if (error.isNotBlank()) {
-            item { InfoBanner(error, Modifier.padding(16.dp), KumaColors.Down) }
+            item {
+                Column(
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    InfoBanner(error, tone = KumaColors.Down)
+                    if (!loading && !acting && !savingEditor) {
+                        OutlinedButton(
+                            onClick = { launchLoad(lastLoadCursor, lastLoadAppend) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Retry") }
+                    }
+                }
+            }
         }
         if (loading && incidents.isEmpty()) {
             item {

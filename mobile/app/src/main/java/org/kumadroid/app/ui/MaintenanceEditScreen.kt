@@ -360,6 +360,8 @@ fun MaintenanceEditScreen(
     var savedId by rememberSaveable { mutableStateOf(maintenanceId?.takeIf { it > 0 }) }
     var loading by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
+    var rollingBack by remember { mutableStateOf(false) }
+    var partialSave by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var title by rememberSaveable { mutableStateOf("") }
     var description by rememberSaveable { mutableStateOf("") }
@@ -385,6 +387,7 @@ fun MaintenanceEditScreen(
     var initialSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
     var showDiscard by remember { mutableStateOf(false) }
+    var showPartialExit by remember { mutableStateOf(false) }
 
     fun stateKey(): String = listOf(
         title,
@@ -418,12 +421,22 @@ fun MaintenanceEditScreen(
     val legacyDays = daysOfMonth.filter { it.startsWith("lastDay") && it != "lastDay1" }
 
     fun attemptBack() {
-        if (saving) return
-        if (dirty) showDiscard = true else onBack()
+        if (saving || rollingBack) return
+        when {
+            partialSave -> showPartialExit = true
+            dirty -> showDiscard = true
+            else -> onBack()
+        }
     }
 
-    BackHandler(enabled = saving || (dirty && !saving)) {
-        if (!saving) showDiscard = true
+    BackHandler(enabled = saving || rollingBack || partialSave || dirty) {
+        if (!saving && !rollingBack) {
+            when {
+                partialSave -> showPartialExit = true
+                dirty -> showDiscard = true
+                else -> onBack()
+            }
+        }
     }
 
     LaunchedEffect(maintenanceId, cloneFromId, reloadKey) {
@@ -539,6 +552,7 @@ fun MaintenanceEditScreen(
     )
 
     fun save() {
+        if (saving || rollingBack) return
         val values = formValues()
         val hasScope = selectedMonitors.isNotEmpty() ||
             (if (allPages) statusPages.isNotEmpty() else selectedPages.isNotEmpty())
@@ -551,6 +565,7 @@ fun MaintenanceEditScreen(
         val monitorIdsSnapshot = selectedMonitors.toList()
         val pageIdsSnapshot = if (allPages) statusPages.map { it.id } else selectedPages.toList()
         saving = true
+        error = ""
         scope.launch {
             try {
                 // Reuse the ID returned by a successful add. If assigning
@@ -563,8 +578,13 @@ fun MaintenanceEditScreen(
                 } else {
                     repository.addMaintenance(JSONObject(payload.toString())).also { savedId = it }
                 }
+                // From here on the server already contains the window even if
+                // a later scope assignment fails. Never treat this state as a
+                // harmless unsaved draft.
+                partialSave = true
                 repository.setMaintenanceMonitors(id, monitorIdsSnapshot)
                 repository.setMaintenanceStatusPages(id, pageIdsSnapshot)
+                partialSave = false
                 onBack()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -584,7 +604,7 @@ fun MaintenanceEditScreen(
                 } else "Edit maintenance",
                 onBack = { attemptBack() },
                 actions = {
-                    TextButton(onClick = { save() }, enabled = !saving && !loading && draft != null) {
+                    TextButton(onClick = { save() }, enabled = !saving && !rollingBack && !loading && draft != null) {
                         Text(if (saving) "Saving…" else "Save")
                     }
                 },
@@ -775,7 +795,7 @@ fun MaintenanceEditScreen(
                             }
                         }
                     }
-                    Button(onClick = { save() }, enabled = !saving, modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { save() }, enabled = !saving && !rollingBack, modifier = Modifier.fillMaxWidth()) {
                         Text(if (saving) "Saving…" else "Save maintenance")
                     }
                 }
@@ -799,6 +819,72 @@ fun MaintenanceEditScreen(
             selected = selectedPages,
             onToggle = { id -> selectedPages = if (id in selectedPages) selectedPages - id else selectedPages + id },
             onDismiss = { showPagePicker = false },
+        )
+    }
+    if (showPartialExit) {
+        val createdNew = maintenanceId == null || maintenanceId <= 0
+        AlertDialog(
+            onDismissRequest = { if (!rollingBack) showPartialExit = false },
+            title = {
+                Text(if (createdNew) "Maintenance partially saved" else "Maintenance partially updated")
+            },
+            text = {
+                Text(
+                    if (createdNew) {
+                        "The maintenance window was created on the server, but assigning its monitors or status pages failed. Delete the created window or keep editing to retry."
+                    } else {
+                        "The maintenance details were updated on the server, but assigning its monitors or status pages failed. Keep editing to retry, or leave with this partial update."
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showPartialExit = false },
+                    enabled = !rollingBack,
+                ) { Text("Keep editing") }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            showPartialExit = false
+                            onBack()
+                        },
+                        enabled = !rollingBack,
+                    ) { Text("Leave anyway") }
+                    if (createdNew) {
+                        TextButton(
+                            enabled = !rollingBack && savedId != null,
+                            onClick = {
+                                val id = savedId ?: return@TextButton
+                                rollingBack = true
+                                error = ""
+                                scope.launch {
+                                    try {
+                                        repository.deleteMaintenance(id)
+                                        partialSave = false
+                                        savedId = null
+                                        showPartialExit = false
+                                        onBack()
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        showPartialExit = false
+                                        error = e.message ?: "Could not delete the partially saved maintenance"
+                                    } finally {
+                                        rollingBack = false
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(
+                                if (rollingBack) "Deleting…" else "Delete created",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            },
         )
     }
     if (showDiscard) {

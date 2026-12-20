@@ -219,7 +219,7 @@ fun MonitorEventsScreen(
                 }
             }
         }
-        if (error.isNotBlank() && displayedBeats.isEmpty() && !loading) {
+        if (error.isNotBlank() && !loading) {
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     OutlinedButton(

@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -354,6 +355,57 @@ private fun applyNotificationDefaults(type: String, config: JSONObject): JSONObj
     return config
 }
 
+/**
+ * Returns only known, non-secret guided fields for saved instance state.
+ * Secret fields and unknown raw-only provider keys are deliberately omitted:
+ * provider configs may contain credentials in arbitrary keys.
+ */
+internal fun notificationNonSecretFields(type: String, config: JSONObject): JSONObject {
+    val out = JSONObject()
+    notificationFields[type].orEmpty().forEach { field ->
+        if (field.secret) return@forEach
+        val value = config.opt(field.key)
+        out.put(field.key, if (value == null || value == JSONObject.NULL) JSONObject.NULL else value)
+    }
+    return out
+}
+
+/**
+ * Merges a persisted non-secret notification draft over the freshly loaded
+ * base. When the provider changed before process death, the base belongs to
+ * the old provider and must not leak its credentials into the new one.
+ */
+internal fun restoreNotificationDraft(
+    base: JSONObject,
+    initialType: String,
+    currentType: String,
+    savedFields: JSONObject?,
+): JSONObject {
+    val out = if (currentType != initialType) {
+        // The base belongs to the old provider. Even if no non-secret snapshot
+        // was saved before process death, never copy old provider credentials.
+        JSONObject().also { merged ->
+            notificationFields[currentType].orEmpty().forEach { field ->
+                if (field.secret || savedFields?.has(field.key) != true) return@forEach
+                val value = savedFields?.opt(field.key)
+                if (value != null && value != JSONObject.NULL) merged.put(field.key, value)
+            }
+        }
+    } else if (savedFields == null) {
+        JSONObject(base.toString())
+    } else {
+        JSONObject(base.toString()).also { merged ->
+            notificationFields[currentType].orEmpty().forEach { field ->
+                if (field.secret || !savedFields.has(field.key)) return@forEach
+                val value = savedFields.opt(field.key)
+                if (value == null || value == JSONObject.NULL) merged.remove(field.key)
+                else merged.put(field.key, value)
+            }
+        }
+    }
+    return applyNotificationDefaults(currentType, out)
+}
+
 internal data class NotificationProviderSwitchPlan(
     val config: JSONObject,
     val rawMode: Boolean,
@@ -593,17 +645,26 @@ private fun NotificationEditor(
         )
     }
     // Provider configs (which can contain credentials) must not be written
-    // into saved instance state. The route stores only the notification ID,
-    // and the draft is rebuilt from repository state after process death.
-    var config by remember(notificationId) {
-        mutableStateOf(JSONObject(initialConfig.toString()))
+    // into saved instance state. Save only the known non-secret guided fields
+    // plus metadata; the route stores only the notification ID, and the draft
+    // is rebuilt from repository state after process death.
+    var savedFields by rememberSaveable(notificationId, stateSaver = NullableJsonObjectSaver) {
+        mutableStateOf<JSONObject?>(null)
     }
-    var type by remember(notificationId) { mutableStateOf(initialType) }
-    var name by remember(notificationId) { mutableStateOf(initial.str("name")) }
-    var isDefault by remember(notificationId) { mutableStateOf(initial.bool("isDefault")) }
-    var applyExisting by remember(notificationId) { mutableStateOf(initial.bool("applyExisting")) }
-    var rawMode by remember(notificationId) { mutableStateOf(notificationFields[initialType].isNullOrEmpty()) }
-    var rawText by remember(notificationId) { mutableStateOf(initialConfig.toString(2)) }
+    var type by rememberSaveable(notificationId) { mutableStateOf(initialType) }
+    var rawMode by rememberSaveable(notificationId) {
+        mutableStateOf(notificationFields[initialType].isNullOrEmpty())
+    }
+    val restoredConfig = remember(notificationId) {
+        restoreNotificationDraft(initialConfig, initialType, type, savedFields)
+    }
+    var config by remember(notificationId) {
+        mutableStateOf(JSONObject(restoredConfig.toString()))
+    }
+    var name by rememberSaveable(notificationId) { mutableStateOf(initial.str("name")) }
+    var isDefault by rememberSaveable(notificationId) { mutableStateOf(initial.bool("isDefault")) }
+    var applyExisting by rememberSaveable(notificationId) { mutableStateOf(initial.bool("applyExisting")) }
+    var rawText by remember(notificationId) { mutableStateOf(restoredConfig.toString(2)) }
     var error by remember(notificationId) { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
@@ -614,6 +675,20 @@ private fun NotificationEditor(
     val isNew = notificationId == null
     val fields = notificationFields[type].orEmpty()
     val busy = saving || testing
+
+    LaunchedEffect(type, rawMode, config, rawText) {
+        val parsed = if (rawMode) {
+            // Keep the last valid non-secret snapshot while the raw editor is
+            // temporarily invalid JSON.
+            runCatching { JSONObject(rawText) }.getOrNull()
+        } else {
+            config
+        }
+        if (parsed != null) {
+            val sanitized = notificationNonSecretFields(type, parsed)
+            if (savedFields?.toString() != sanitized.toString()) savedFields = sanitized
+        }
+    }
 
     fun currentConfig(): JSONObject {
         val out = if (rawMode) {

@@ -244,8 +244,8 @@ fun beatAgo(millis: Long): String {
 }
 
 fun compactNumber(value: Long): String = when {
-    value >= 1_000_000_000 -> String.format(Locale.US, "%.1f GB", value / 1_000_000_000.0)
-    value >= 1_000_000 -> String.format(Locale.US, "%.1f MB", value / 1_000_000.0)
-    value >= 1_000 -> String.format(Locale.US, "%.1f KB", value / 1_000.0)
+    value >= 1_073_741_824L -> String.format(Locale.US, "%.1f GB", value / 1_073_741_824.0)
+    value >= 1_048_576L -> String.format(Locale.US, "%.1f MB", value / 1_048_576.0)
+    value >= 1_024L -> String.format(Locale.US, "%.1f KB", value / 1_024.0)
     else -> "$value B"
 }

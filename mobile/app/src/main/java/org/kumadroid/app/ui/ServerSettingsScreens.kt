@@ -514,7 +514,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     scope.launch {
                         try {
                             repository.disconnectOtherClients()
-                            repository.notify("Other sessions disconnected.")
+                            repository.notify("Disconnect request sent to other browser and app sessions.")
                             confirmDisconnect = false
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e

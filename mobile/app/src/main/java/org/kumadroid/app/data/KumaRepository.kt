@@ -38,6 +38,11 @@ data class ServerProfile(
     val insecure: Boolean,
 )
 
+private data class ServerEditingSnapshot(
+    val profiles: List<ServerProfile>,
+    val activeProfileId: String,
+)
+
 internal enum class CloudflaredStartOutcome { Started, Failed, TimedOut }
 
 private const val MAX_IMAGE_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -248,6 +253,7 @@ class KumaRepository(private val context: Context) {
     private var token: String? = prefs.getString("token", null)
     private var reconnectJob: Job? = null
     private var tokenLoginJob: Job? = null
+    private var editingServerSnapshot: ServerEditingSnapshot? = null
 
     @Volatile
     private var reconnectAttempts = 0
@@ -438,7 +444,8 @@ class KumaRepository(private val context: Context) {
 
     fun configureServer(url: String, insecure: Boolean) {
         val normalized = normalizeServerUrl(url)
-        val existing = profiles.value.firstOrNull { sameServerUrl(it.url, normalized) }
+        val baseProfiles = editingServerSnapshot?.profiles ?: profiles.value
+        val existing = baseProfiles.firstOrNull { sameServerUrl(it.url, normalized) }
         val selectedId = existing?.id ?: UUID.randomUUID().toString()
         val switchingProfile = selectedId != _activeProfileId.value
         if (switchingProfile) {
@@ -446,15 +453,19 @@ class KumaRepository(private val context: Context) {
             loggedIn.value = false
             clearServerState()
         }
-        if (existing != null) {
-            profiles.value = profiles.value.map {
+        profiles.value = if (existing != null) {
+            baseProfiles.map {
                 if (it.id == existing.id) it.copy(url = normalized, insecure = insecure) else it
             }
         } else {
-            profiles.value = profiles.value + ServerProfile(selectedId, normalized, insecure)
+            baseProfiles + ServerProfile(selectedId, normalized, insecure)
         }
         _activeProfileId.value = selectedId
-        persistProfiles()
+        // While the user is configuring a server from the saved-servers screen,
+        // keep the candidate in memory only. Persisting it before a successful
+        // login is what used to leave a failed server selected after "Back to
+        // saved servers" and could strand the user on an unreachable host.
+        if (editingServerSnapshot == null) persistProfiles()
         val tlsChanged = httpInsecureTls != insecure
         applyActiveProfile()
         if (tlsChanged) resetHttpClient()
@@ -462,6 +473,7 @@ class KumaRepository(private val context: Context) {
 
     fun switchServer(id: String) {
         val profile = profiles.value.firstOrNull { it.id == id } ?: return
+        editingServerSnapshot = null
         manualDisconnect = true
         cancelTokenLogin()
         reconnectJob?.cancel()
@@ -479,6 +491,7 @@ class KumaRepository(private val context: Context) {
     }
 
     fun removeProfile(id: String) {
+        editingServerSnapshot = null
         val remaining = profiles.value.filterNot { it.id == id }
         profiles.value = remaining
         secretStore.remove("token_$id")
@@ -513,6 +526,9 @@ class KumaRepository(private val context: Context) {
 
     /** Leaves the current session UI so the user can connect or add another server. */
     fun beginServerEditing() {
+        if (editingServerSnapshot == null) {
+            editingServerSnapshot = ServerEditingSnapshot(profiles.value, _activeProfileId.value)
+        }
         manualDisconnect = true
         cancelTokenLogin()
         reconnectJob?.cancel()
@@ -537,9 +553,24 @@ class KumaRepository(private val context: Context) {
         editingServerFlow.value = false
     }
 
+    /** Persists the candidate profile only after authentication succeeds. */
+    private fun commitServerEditing() {
+        if (editingServerSnapshot != null) {
+            editingServerSnapshot = null
+            persistProfiles()
+        }
+    }
+
     /** Leaves server editing without replacing the active saved profile. */
     fun cancelServerEditing() {
+        editingServerSnapshot?.let { snapshot ->
+            profiles.value = snapshot.profiles
+            _activeProfileId.value = snapshot.activeProfileId
+        }
+        editingServerSnapshot = null
+        persistProfiles()
         editingServerFlow.value = false
+        clearServerState()
         applyActiveProfile()
         recomputeHttpClient()
         manualDisconnect = false
@@ -730,6 +761,7 @@ class KumaRepository(private val context: Context) {
             "autoLogin" -> {
                 autoLoginGeneration.incrementAndGet()
                 loggedIn.value = true
+                commitServerEditing()
                 needSetup.value = false
                 reconnectAttempts = 0
                 status.value = ConnectionStatus.Connected
@@ -957,6 +989,7 @@ class KumaRepository(private val context: Context) {
             val ack = socket.requestObject("loginByToken", value)
             if (ack.bool("ok")) {
                 loggedIn.value = true
+                commitServerEditing()
                 needSetup.value = false
                 reconnectAttempts = 0
                 status.value = ConnectionStatus.Connected
@@ -990,6 +1023,7 @@ class KumaRepository(private val context: Context) {
         saveTokenSecret(freshToken.ifBlank { null })
         saveUsernameSecret(user)
         loggedIn.value = true
+        commitServerEditing()
         needSetup.value = false
         reconnectAttempts = 0
         status.value = ConnectionStatus.Connected

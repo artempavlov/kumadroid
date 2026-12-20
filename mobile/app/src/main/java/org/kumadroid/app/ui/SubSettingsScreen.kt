@@ -158,7 +158,7 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
     var deletingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var clearKey by remember { mutableStateOf<String?>(null) }
     var error by rememberSaveable { mutableStateOf("") }
-    var settingsLoading by remember { mutableStateOf(repository.settings.value == null) }
+    var settingsLoading by remember { mutableStateOf(true) }
     var settingsFailed by remember { mutableStateOf(false) }
     var settingsError by rememberSaveable { mutableStateOf("") }
     var settingsReloadKey by remember { mutableIntStateOf(0) }
@@ -179,12 +179,8 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
     }
 
     LaunchedEffect(settingsReloadKey) {
-        if (repository.settings.value != null) {
-            settingsLoading = false
-            settingsFailed = false
-            settingsError = ""
-            return@LaunchedEffect
-        }
+        // Always refresh settings on entry/retry: disableAuth may have been
+        // changed elsewhere since the cached copy was loaded.
         settingsLoading = true
         settingsFailed = false
         settingsError = ""

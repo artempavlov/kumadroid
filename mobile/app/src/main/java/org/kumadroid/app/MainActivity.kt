@@ -261,7 +261,6 @@ private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar
                         onNavigate = { navigator.push(it) },
                         onLogout = {
                             scope.launch { repository.logout() }
-                            navigator.reset()
                         },
                         onAddServer = {
                             repository.beginServerEditing()

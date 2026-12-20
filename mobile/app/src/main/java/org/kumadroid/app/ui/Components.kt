@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -678,15 +679,20 @@ fun formatPercent(value: Double): String = when {
 }
 
 @Composable
-fun PingChart(points: List<JSONObject>, height: Int = 180) {
-    val values = points.map { it.dbl("avgPing") }
-    val hasData = values.any { it != null }
-    val maxValue = max(1.0, values.filterNotNull().maxOrNull() ?: 1.0)
+fun PingChart(
+    points: List<JSONObject>,
+    periodHours: Int = 24,
+    monitorIntervalSeconds: Int = 60,
+    height: Int = 180,
+) {
+    val data = remember(points, periodHours, monitorIntervalSeconds) {
+        pingChartData(points, periodHours, monitorIntervalSeconds)
+    }
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
     val lineColor = KumaColors.Brand
     val downColor = KumaColors.Down
     Box(Modifier.fillMaxWidth().height(height.dp)) {
-        if (!hasData) {
+        if (!data.hasData) {
             Text(
                 "No ping data yet",
                 style = MaterialTheme.typography.bodySmall,
@@ -702,32 +708,73 @@ fun PingChart(points: List<JSONObject>, height: Int = 180) {
                 val y = pad + h * i / 3f
                 drawLine(gridColor, Offset(pad, y), Offset(size.width - pad, y), strokeWidth = 1f)
             }
-            if (points.isEmpty()) return@Canvas
-            var last: Offset? = null
-            values.forEachIndexed { index, v ->
-                if (v == null) {
-                    last = null
-                    return@forEachIndexed
+            if (data.points.isEmpty()) return@Canvas
+
+            val firstTimestamp = data.points.first().timestamp
+            val lastTimestamp = data.points.last().timestamp
+            fun xFor(timestamp: Long): Float = if (lastTimestamp == firstTimestamp) {
+                pad + w / 2f
+            } else {
+                pad + w * (timestamp - firstTimestamp).toFloat() /
+                    (lastTimestamp - firstTimestamp).toFloat()
+            }
+
+            // Status bars are drawn behind the line, like upstream PingChart's
+            // secondary axis. They show down/maintenance buckets that contain
+            // no ping value and therefore cannot appear on the line itself.
+            val maxStatus = data.points.maxOf { it.statusCount }.coerceAtLeast(1.0)
+            val barWidth = max(2.dp.toPx(), w / max(1f, data.points.size * 2f))
+            data.points.forEach { point ->
+                if (point.statusCount <= 0.0) return@forEach
+                val barHeight = (point.statusCount / maxStatus).toFloat() * h * 0.45f
+                val color = when {
+                    point.maintenance > 0.0 -> KumaColors.Maintenance
+                    point.up <= 0.0 -> downColor
+                    else -> KumaColors.Pending
                 }
-                val x = pad + if (values.size <= 1) w / 2 else w * index / (values.size - 1).toFloat()
-                val clamped = v.coerceIn(0.0, maxValue)
-                val y = pad + h - (clamped / maxValue).toFloat() * h
-                val point = Offset(x, y)
-                val prev = last
-                if (prev != null) {
-                    drawLine(lineColor.copy(alpha = 0.9f), prev, point, strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
-                } else if (values.getOrNull(index + 1) == null) {
-                    drawCircle(lineColor.copy(alpha = 0.9f), radius = 3.dp.toPx(), center = point)
+                drawRect(
+                    color = color.copy(alpha = 0.35f),
+                    topLeft = Offset(xFor(point.timestamp) - barWidth / 2f, pad + h - barHeight),
+                    size = Size(barWidth, barHeight),
+                )
+            }
+
+            var previous: PingChartPoint? = null
+            data.points.forEach { point ->
+                if (!point.hasPing) {
+                    previous = null
+                    return@forEach
                 }
-                if (points.getOrNull(index)?.dbl("down") ?: 0.0 > 0.0) {
-                    drawCircle(downColor, radius = 3.2.dp.toPx(), center = point)
+                val y = pad + h - (point.avgPing!!.coerceIn(0.0, data.maxAveragePing) /
+                    data.maxAveragePing).toFloat() * h
+                val current = Offset(xFor(point.timestamp), y)
+                val prev = previous
+                if (prev != null && point.timestamp - prev.timestamp <= data.gapThresholdSeconds) {
+                    drawLine(
+                        lineColor.copy(alpha = 0.9f),
+                        Offset(xFor(prev.timestamp), pad + h -
+                            (prev.avgPing!!.coerceIn(0.0, data.maxAveragePing) /
+                                data.maxAveragePing).toFloat() * h),
+                        current,
+                        strokeWidth = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                } else {
+                    drawCircle(lineColor.copy(alpha = 0.9f), radius = 3.dp.toPx(), center = current)
                 }
-                last = point
+                previous = point
             }
         }
-        if (hasData) {
+        if (data.hasPing) {
             Text(
-                "${maxValue.roundToInt()} ms",
+                "${data.maxAveragePing.roundToInt()} ms",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp),
+            )
+        } else if (data.hasData) {
+            Text(
+                "No ping responses",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp),
