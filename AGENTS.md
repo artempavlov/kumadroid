@@ -60,7 +60,8 @@ absolute paths into project configuration.
   `KumaModels.kt` instead of `JSONObject.getBoolean()`.
 - Push monitors need a 32-character `pushToken`; the server does not generate one for clients.
 - A session token belongs to one server profile. `KumaRepository` loads only the active
-  profile's token when connecting or switching servers.
+  profile's token when connecting or switching servers. Compare profile URLs with
+  `sameServerUrl`: scheme/host are case-insensitive, while URL paths are case-sensitive.
 - `KumaSocket` uses an unbounded event channel so `afterLogin` bursts on servers with many monitors
   never drop initial lists (`monitorList`, `statusPageList`, `notificationList`, `maintenanceList`).
 - Reply to the server's `initServerTimezone` event with the device's IANA time zone ID
@@ -78,7 +79,8 @@ absolute paths into project configuration.
   `/api/status-page/:slug` (`toPublicJSON`), because the public endpoint omits `domainNameList`.
 - SFTP key authentication expects `sshAuthMethod = "privateKey"`, TCP `port` defaults
   `smtpSecurity` to `"nostarttls"`, remote browsers use WebSocket endpoints (`ws://`/`wss://`), and
-  non-expiring API keys must send `expires: null` rather than `""`.
+  non-expiring API keys must send `expires: null` rather than `""`. API key expiration is sent as
+  local `yyyy-MM-dd HH:mm:ss` (the UI accepts `yyyy-MM-dd HH:mm` with optional seconds).
 
 ## UI conventions
 

@@ -67,6 +67,19 @@ internal fun normalizeServerUrl(raw: String): String {
     return url.toString().trimEnd('/')
 }
 
+/** Compares URLs the way HTTP servers do: scheme/host are case-insensitive, the path is not. */
+internal fun sameServerUrl(first: String, second: String): Boolean {
+    val left = runCatching { normalizeServerUrl(first) }.getOrNull()?.toHttpUrlOrNull()
+    val right = runCatching { normalizeServerUrl(second) }.getOrNull()?.toHttpUrlOrNull()
+    if (left != null && right != null) {
+        return left.scheme.equals(right.scheme, ignoreCase = true) &&
+            left.host.equals(right.host, ignoreCase = true) &&
+            left.port == right.port &&
+            left.encodedPath.trimEnd('/') == right.encodedPath.trimEnd('/')
+    }
+    return first.trimEnd('/') == second.trimEnd('/')
+}
+
 internal fun resolveImageUrl(serverUrl: String, path: String): HttpUrl {
     val value = path.trim()
     if (value.isEmpty()) throw KumaException("Image URL is empty")
@@ -246,18 +259,31 @@ class KumaRepository(private val context: Context) {
                 val legacyUsername = prefs.getString("username", null)?.takeIf { it.isNotBlank() }
                 val tokenSaved = legacyToken == null || secretStore.write("token_$id", legacyToken)
                 val usernameSaved = legacyUsername == null || secretStore.write("username_$id", legacyUsername)
-                if (tokenSaved && usernameSaved) {
-                    prefs.edit()
-                        .remove("token")
-                        .remove("username")
-                        .remove("baseUrl")
-                        .remove("allowInsecure")
-                        .apply()
-                } else {
-                    prefs.edit().remove("baseUrl").remove("allowInsecure").apply()
+                // Always remove every plaintext copy, including a credential whose
+                // encrypted write failed. Leaving it would keep a secret in plain
+                // prefs forever because profiles_json is persisted below.
+                prefs.edit()
+                    .remove("token")
+                    .remove("username")
+                    .remove("baseUrl")
+                    .remove("allowInsecure")
+                    .apply()
+                if (!tokenSaved || !usernameSaved) {
                     notify("Could not securely save the existing session credentials. Sign in again if needed.")
                 }
+            } else {
+                // There is no legacy server URL to migrate these orphaned values to.
+                prefs.edit().remove("token").remove("username").apply()
             }
+        } else if (rawProfiles != null) {
+            // Older builds could leave plaintext legacy copies behind after a
+            // partial migration. New credentials are stored only in SecretStore.
+            prefs.edit()
+                .remove("token")
+                .remove("username")
+                .remove("baseUrl")
+                .remove("allowInsecure")
+                .apply()
         }
         profiles.value = list
         _activeProfileId.value = prefs.getString("active_server_id", null)
@@ -296,7 +322,7 @@ class KumaRepository(private val context: Context) {
 
     fun configureServer(url: String, insecure: Boolean) {
         val normalized = normalizeServerUrl(url)
-        val existing = profiles.value.firstOrNull { it.url.equals(normalized, ignoreCase = true) }
+        val existing = profiles.value.firstOrNull { sameServerUrl(it.url, normalized) }
         val selectedId = existing?.id ?: UUID.randomUUID().toString()
         val switchingProfile = selectedId != _activeProfileId.value
         if (switchingProfile) {
@@ -306,7 +332,7 @@ class KumaRepository(private val context: Context) {
         }
         if (existing != null) {
             profiles.value = profiles.value.map {
-                if (it.id == existing.id) it.copy(insecure = insecure) else it
+                if (it.id == existing.id) it.copy(url = normalized, insecure = insecure) else it
             }
         } else {
             profiles.value = profiles.value + ServerProfile(selectedId, normalized, insecure)
@@ -713,10 +739,9 @@ class KumaRepository(private val context: Context) {
             }
             "avgPing" -> {
                 val id = args.optLong(0)
-                if (args.isNull(1)) {
-                    avgPing.update { it - id }
-                } else {
-                    avgPing.update { it + (id to args.optDouble(1)) }
+                val value = if (args.isNull(1)) Double.NaN else args.optDouble(1)
+                avgPing.update {
+                    if (value.isFinite()) it + (id to value) else it - id
                 }
             }
             "uptime" -> {
@@ -782,19 +807,19 @@ class KumaRepository(private val context: Context) {
                 statusPages.value = list.sortedBy { it.title.lowercase() }
             }
             "apiKeyList" -> {
-                val array = args.optJSONArray(0) ?: return
+                val array = args.optJSONArray(0) ?: JSONArray()
                 apiKeys.value = (0 until array.length()).mapNotNull { array.optJSONObject(it) }
             }
             "proxyList" -> {
-                val array = args.optJSONArray(0) ?: return
+                val array = args.optJSONArray(0) ?: JSONArray()
                 proxies.value = (0 until array.length()).mapNotNull { array.optJSONObject(it) }
             }
             "dockerHostList" -> {
-                val array = args.optJSONArray(0) ?: return
+                val array = args.optJSONArray(0) ?: JSONArray()
                 dockerHosts.value = (0 until array.length()).mapNotNull { array.optJSONObject(it) }
             }
             "remoteBrowserList" -> {
-                val array = args.optJSONArray(0) ?: return
+                val array = args.optJSONArray(0) ?: JSONArray()
                 remoteBrowsers.value = (0 until array.length()).mapNotNull { array.optJSONObject(it) }
             }
             "refresh" -> {
@@ -826,6 +851,8 @@ class KumaRepository(private val context: Context) {
                 status.value = ConnectionStatus.LoggedOut
                 statusMessage.value = "Session expired. Please sign in."
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (manualDisconnect || token != value) return
             handleDisconnect(e.message ?: "Login failed")
@@ -890,7 +917,14 @@ class KumaRepository(private val context: Context) {
         if (!saved.isNullOrBlank()) {
             val ack = socket.requestObject("loginByToken", saved, timeoutMs = 30_000)
             if (!ack.bool("ok")) {
-                throw KumaException(friendlyServerMessage(ack.opt("msg"), "Refresh failed"))
+                val message = friendlyServerMessage(ack.opt("msg"), "Session expired. Please sign in.")
+                saveTokenSecret(null)
+                saveUsernameSecret("")
+                loggedIn.value = false
+                needSetup.value = false
+                status.value = ConnectionStatus.LoggedOut
+                statusMessage.value = message
+                throw KumaException(message)
             }
             loadTags()
             return
@@ -908,7 +942,8 @@ class KumaRepository(private val context: Context) {
             while (
                 autoLoginGeneration.get() <= generation &&
                 !needSetup.value &&
-                status.value != ConnectionStatus.Error
+                (status.value == ConnectionStatus.Connecting ||
+                    status.value == ConnectionStatus.Connected)
             ) {
                 delay(50)
             }
@@ -916,21 +951,26 @@ class KumaRepository(private val context: Context) {
         }
         if (needSetup.value) return
         if (refreshed != true) {
-            val reason = statusMessage.value.takeIf { status.value == ConnectionStatus.Error }
-                ?: "Refresh failed: the server did not finish authenticating"
+            val reason = statusMessage.value.takeIf {
+                status.value == ConnectionStatus.Error || status.value == ConnectionStatus.LoggedOut
+            } ?: "Refresh failed: the server did not finish authenticating"
             throw KumaException(reason)
         }
         loadTags()
     }
 
     suspend fun loadTags() {
-        runCatching {
+        try {
             val ack = socket.requestObject("getTags")
             if (ack.bool("ok")) {
                 val array = ack.optJSONArray("tags") ?: JSONArray()
                 tags.value = (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::Tag) }
                     .sortedBy { it.name.lowercase() }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Tags are auxiliary; authentication and initial lists still succeeded.
         }
     }
 
@@ -1109,7 +1149,11 @@ class KumaRepository(private val context: Context) {
         val ack = socket.requestObject("addStatusPage", title, slug)
         ensureOk(ack)
         val createdSlug = ack.str("slug", slug.lowercase())
-        runCatching { upsertStatusPage(createdSlug) }.onFailure {
+        try {
+            upsertStatusPage(createdSlug)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             statusPages.update { current ->
                 val filtered = current.filterNot { it.slug.equals(createdSlug, ignoreCase = true) }
                 (filtered + StatusPage(temporaryStatusPageId.decrementAndGet(), JSONObject().put("slug", createdSlug).put("title", title)))
@@ -1157,7 +1201,11 @@ class KumaRepository(private val context: Context) {
         // Saving a page does not push a new statusPageList; update the entry directly
         // so both normal auth and disableAuth sessions reflect title/slug changes immediately.
         val nextSlug = config.str("slug", slug)
-        runCatching { upsertStatusPage(nextSlug, previousSlug = slug) }.onFailure {
+        try {
+            upsertStatusPage(nextSlug, previousSlug = slug)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             val pageId = config.long("id").takeIf { it > 0 } ?: temporaryStatusPageId.decrementAndGet()
             statusPages.update { current ->
                 val filtered = current.filterNot {

@@ -169,9 +169,15 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     else repository.editTag(tag.id, name.trim(), value)
                                     creating = false
                                     editing = null
-                                    runCatching { repository.refreshAll() }.onFailure {
+                                    try {
+                                        repository.refreshAll()
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
                                         repository.notify("Tag saved, but the list could not be refreshed.")
                                     }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     dialogError = e.message ?: "Could not save tag"
                                 } finally {
@@ -203,9 +209,15 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     try {
                         repository.deleteTag(tag.id)
                         error = ""
-                        runCatching { repository.refreshAll() }.onFailure {
+                        try {
+                            repository.refreshAll()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
                             repository.notify("Tag deleted, but the list could not be refreshed.")
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         error = e.message ?: "Could not delete tag"
                     } finally {

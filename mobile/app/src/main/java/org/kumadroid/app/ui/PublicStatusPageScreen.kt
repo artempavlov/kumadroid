@@ -48,12 +48,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,6 +69,74 @@ import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.num
 import org.kumadroid.app.data.str
+
+internal const val STATUS_PAGE_ALL_DOWN = 0
+internal const val STATUS_PAGE_ALL_UP = 1
+internal const val STATUS_PAGE_PARTIAL_DOWN = 2
+
+internal fun overallStatusFromHeartbeats(statuses: List<Int>): Int {
+    if (statuses.isEmpty()) return -1
+    var overall = STATUS_PAGE_ALL_UP
+    var hasUp = false
+    for (status in statuses) {
+        when (status) {
+            KumaStatus.MAINTENANCE -> return KumaStatus.MAINTENANCE
+            KumaStatus.UP -> hasUp = true
+            else -> overall = STATUS_PAGE_PARTIAL_DOWN
+        }
+    }
+    return if (hasUp) overall else STATUS_PAGE_ALL_DOWN
+}
+
+internal data class CertificateExpiryStatus(val message: String, val good: Boolean)
+
+internal fun certificateExpiryStatus(monitor: JSONObject): CertificateExpiryStatus? {
+    // Uptime Kuma sends "" and validCert=false when a monitor has no
+    // certificate data. Only a numeric days value means there is a badge to show.
+    val days = (monitor.opt("certExpiryDaysRemaining") as? Number)?.toInt() ?: return null
+    val valid = monitor.optBoolean("validCert", true)
+    val message = when {
+        !valid -> "Certificate invalid"
+        days < 0 -> "Certificate expired"
+        days == 0 -> "Certificate expires today"
+        else -> "Certificate expires in $days days"
+    }
+    return CertificateExpiryStatus(message, valid && days > 7)
+}
+
+private val maintenanceSlotFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.US)
+
+internal fun maintenanceScheduleLines(item: JSONObject): List<String> {
+    if (item.str("strategy") == "manual") return listOf("Manual")
+    val first = item.optJSONArray("timeslotList")?.optJSONObject(0) ?: return emptyList()
+    val zone = runCatching { ZoneId.of(item.str("timezone")) }.getOrElse { ZoneId.of("UTC") }
+    fun formatSlot(raw: String): String {
+        val value = raw.trim()
+        if (value.isEmpty()) return ""
+        val dateTime = runCatching {
+            ZonedDateTime.parse(value).withZoneSameInstant(zone).toLocalDateTime()
+        }.recoverCatching {
+            LocalDateTime.parse(value.replaceFirst(' ', 'T'))
+        }.getOrNull() ?: return ""
+        return dateTime.format(maintenanceSlotFormatter)
+    }
+    val start = formatSlot(first.str("startDate"))
+    val end = formatSlot(first.str("endDate"))
+    if (start.isEmpty() && end.isEmpty()) return emptyList()
+    val lines = mutableListOf<String>()
+    lines += when {
+        start.isNotEmpty() && end.isNotEmpty() -> "$start – $end"
+        start.isNotEmpty() -> "Starts $start"
+        else -> "Ends $end"
+    }
+    val zoneParts = mutableListOf<String>()
+    val offset = item.str("timezoneOffset")
+    if (offset.isNotEmpty()) zoneParts += "UTC$offset"
+    val timezone = item.str("timezone")
+    if (timezone.isNotEmpty() && timezone != "UTC") zoneParts += timezone
+    if (zoneParts.isNotEmpty()) lines += zoneParts.joinToString(" ")
+    return lines
+}
 
 @Composable
 fun PublicStatusPageScreen(
@@ -93,6 +166,8 @@ fun PublicStatusPageScreen(
             refreshSeconds = (nextData.optJSONObject("config")?.num("autoRefreshInterval", 300) ?: 300)
                 .coerceAtLeast(5)
             error = ""
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Could not load status page"
         } finally {
@@ -166,6 +241,8 @@ fun PublicStatusPageScreen(
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     logoBitmap = null
                     logoSvgHtml = null
@@ -205,19 +282,11 @@ fun PublicStatusPageScreen(
         // part in the overall status. Missing heartbeats must not turn the page
         // green before the first check has completed.
         val knownStatuses = allStatuses.filter { it >= 0 }
-        val maintenanceActive = (0 until maintenance.length()).any {
-            maintenance.optJSONObject(it)?.str("status") == "under-maintenance"
-        }
-        val overall = when {
-            maintenanceActive -> KumaStatus.MAINTENANCE
-            knownStatuses.isEmpty() -> -1
-            knownStatuses.any { it == KumaStatus.MAINTENANCE } -> KumaStatus.MAINTENANCE
-            knownStatuses.any { it == KumaStatus.DOWN || it == KumaStatus.PENDING } -> KumaStatus.DOWN
-            else -> KumaStatus.UP
-        }
+        val overall = overallStatusFromHeartbeats(knownStatuses)
         val overallLabel = when (overall) {
-            KumaStatus.UP -> "All systems operational"
-            KumaStatus.DOWN -> "Some systems are experiencing issues"
+            STATUS_PAGE_ALL_UP -> "All systems operational"
+            STATUS_PAGE_PARTIAL_DOWN -> "Partially degraded service"
+            STATUS_PAGE_ALL_DOWN -> "Degraded service"
             KumaStatus.MAINTENANCE -> "Under maintenance"
             else -> "No status data yet"
         }
@@ -391,33 +460,27 @@ fun PublicStatusPageScreen(
                                             }
                                         }
                                         if (config.bool("showCertificateExpiry")) {
-                                            val daysValue = monitor.opt("certExpiryDaysRemaining")
-                                            val hasCertData = monitor.has("validCert") || daysValue is Number
-                                            if (hasCertData) {
-                                                val validCert = monitor.optBoolean("validCert", daysValue is Number)
-                                                val days = (daysValue as? Number)?.toInt()
-                                                val certMessage = when {
-                                                    !validCert -> "Certificate invalid"
-                                                    days == null -> "Certificate expiry unknown"
-                                                    days < 0 -> "Certificate expired"
-                                                    days == 0 -> "Certificate expires today"
-                                                    else -> "Certificate expires in $days days"
-                                                }
-                                                val good = validCert && days != null && days > 7
+                                            val cert = certificateExpiryStatus(monitor)
+                                            if (cert != null) {
                                                 Spacer(Modifier.height(3.dp))
                                                 Text(
-                                                    certMessage,
+                                                    cert.message,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = if (good) KumaColors.Up else KumaColors.Down,
+                                                    color = if (cert.good) KumaColors.Up else KumaColors.Down,
                                                 )
                                             }
                                         }
                                     }
-                                    Text(
-                                        if (uptime != null && uptime >= 0) formatPercent(uptime) else "—",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if ((uptime ?: -1.0) >= 99.0) KumaColors.Up else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    val onlyLastHeartbeat = config.bool("showOnlyLastHeartbeat")
+                                    if (onlyLastHeartbeat) {
+                                        StatusPill(status)
+                                    } else {
+                                        Text(
+                                            if (uptime != null && uptime >= 0) formatPercent(uptime) else "—",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if ((uptime ?: -1.0) >= 99.0) KumaColors.Up else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                                 if (beats.isNotEmpty()) {
                                     Spacer(Modifier.height(4.dp))
@@ -550,51 +613,11 @@ private fun MaintenanceNotice(item: JSONObject) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        val dates = item.optJSONArray("dateRange")
-        if (dates != null && dates.length() > 0) {
-            fun dateText(index: Int): String {
-                if (index >= dates.length()) return ""
-                val value = dates.opt(index) ?: return ""
-                if (value == JSONObject.NULL) return ""
-                return value.toString().replace("T", " ").take(16)
-            }
-            val start = dateText(0)
-            val end = dateText(1)
-            val range = when {
-                start.isNotBlank() && end.isNotBlank() -> "$start → $end"
-                start.isNotBlank() -> "Starts $start"
-                end.isNotBlank() -> "Ends $end"
-                else -> ""
-            }
-            if (range.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(range, style = MaterialTheme.typography.labelSmall)
-            }
-        }
-        val times = item.optJSONArray("timeRange")
-        if (item.str("strategy") != "single" && times != null && times.length() >= 2) {
-            fun timeText(index: Int): String {
-                val value = times.optJSONObject(index) ?: return ""
-                val hours = value.num("hours", 0).toInt()
-                val minutes = value.num("minutes", 0).toInt()
-                return String.format(Locale.US, "%02d:%02d", hours, minutes)
-            }
-            val startTime = timeText(0)
-            val endTime = timeText(1)
-            if (startTime.isNotBlank() && endTime.isNotBlank()) {
-                val strategy = item.str("strategy")
-                val prefix = when (strategy) {
-                    "recurring-weekday" -> "Weekly"
-                    "recurring-day-of-month" -> "Monthly"
-                    "recurring-interval" -> {
-                        val days = item.num("intervalDay", 1).toInt()
-                        if (days <= 1) "Daily" else "Every $days days"
-                    }
-                    "cron" -> "Scheduled"
-                    else -> "Scheduled"
-                }
-                Spacer(Modifier.height(3.dp))
-                Text("$prefix $startTime – $endTime", style = MaterialTheme.typography.labelSmall)
+        val scheduleLines = maintenanceScheduleLines(item)
+        if (scheduleLines.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            scheduleLines.forEach { line ->
+                Text(line, style = MaterialTheme.typography.labelSmall)
             }
         }
     }

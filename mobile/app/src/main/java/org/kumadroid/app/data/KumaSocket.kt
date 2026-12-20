@@ -8,6 +8,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -210,6 +211,9 @@ class KumaSocket(private val scope: CoroutineScope) {
         }
         try {
             return withTimeout(timeoutMs) { deferred.await() }
+        } catch (e: TimeoutCancellationException) {
+            // A request timeout is an ordinary failure, not coroutine cancellation.
+            throw KumaException("Request timed out: $event")
         } finally {
             pending.remove(id)
         }

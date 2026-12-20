@@ -261,6 +261,8 @@ fun MaintenanceEditScreen(
             allPages = statusPages.isNotEmpty() && statusPages.all { it.id in loadedPages }
             error = ""
             initialSnapshot = stateKey()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             draft = null
             initialSnapshot = null
@@ -340,6 +342,8 @@ fun MaintenanceEditScreen(
         if (timezoneValue != "SAME_AS_SERVER") {
             try {
                 java.time.ZoneId.of(timezoneValue)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 error = "Use a valid IANA timezone, UTC, or SAME_AS_SERVER"
                 return
@@ -399,6 +403,8 @@ fun MaintenanceEditScreen(
                     if (allPages) statusPages.map { it.id } else selectedPages.toList(),
                 )
                 onBack()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.message ?: "Could not save maintenance"
             } finally {

@@ -224,6 +224,8 @@ fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
                     needsTotp = true
                     error = "Two-factor authentication is enabled for this account."
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.message ?: "Login failed"
             } finally {
@@ -328,6 +330,8 @@ fun SetupScreen(repository: KumaRepository, onEditServer: () -> Unit) {
                 scope.launch {
                     try {
                         repository.setup(username, password)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         error = e.message ?: "Setup failed"
                     } finally {

@@ -201,6 +201,8 @@ fun StatusPageEditScreen(
                     logo = dataUrl
                     error = ""
                     info = "Logo image selected. Save the page to upload it."
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     error = e.message ?: "Could not read the selected image"
                 }
@@ -260,6 +262,8 @@ fun StatusPageEditScreen(
             applyConfig(config)
             val data = try {
                 repository.fetchStatusPageData(slug)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 groupsLoaded = false
                 error = "Could not load monitor groups: ${e.message ?: "unknown error"}"
@@ -272,6 +276,8 @@ fun StatusPageEditScreen(
             } else {
                 error = "Could not load monitor groups. Reopen this page and try again."
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Could not load status page"
         } finally {
@@ -352,6 +358,8 @@ fun StatusPageEditScreen(
                 }
                 repository.notify("Status page saved.")
                 onBack()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.message ?: "Could not save status page"
             } finally {

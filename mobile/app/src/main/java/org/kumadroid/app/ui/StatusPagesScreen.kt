@@ -114,6 +114,8 @@ fun StatusPagesScreen(
                             val savedSlug = repository.addStatusPage(title, slug)
                             showAdd = false
                             onOpen(savedSlug)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             dialogError = e.message ?: "Could not create status page"
                         } finally {
@@ -139,6 +141,8 @@ fun StatusPagesScreen(
                     scope.launch {
                         try {
                             repository.deleteStatusPage(page.slug)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             error = e.message ?: "Could not delete status page"
                         } finally {

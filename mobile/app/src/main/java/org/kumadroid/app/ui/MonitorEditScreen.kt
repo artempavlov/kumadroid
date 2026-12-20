@@ -220,6 +220,8 @@ fun MonitorEditScreen(
             oldTags = parsedTags
             selectedTagIds = parsedTags.map { it.id }
             tagValues = parsedTags.associate { it.id to it.value }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             loadingError = e.message ?: "Could not load monitor"
         }
@@ -433,6 +435,8 @@ fun MonitorEditScreen(
             } else {
                 try {
                     payload.put("conditions", JSONArray(conditionsText))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     saveError = "Conditions must be a valid JSON array."
                     return
@@ -591,6 +595,8 @@ fun MonitorEditScreen(
                     val key = item.optJSONArray("keys")?.optString(0).orEmpty()
                     if (key.isBlank()) null else key to item.str("pretty", key)
                 }.sortedBy { it.second }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 emptyList()
             }
@@ -603,6 +609,8 @@ fun MonitorEditScreen(
                     val name = item.str("name").ifBlank { item.str("pm_id") }
                     if (name.isBlank()) null else name to name
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 emptyList()
             }

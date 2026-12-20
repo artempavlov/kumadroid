@@ -187,6 +187,8 @@ fun DashboardScreen(
                         scope.launch {
                             try {
                                 repository.refreshAll()
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 error = e.message ?: "Refresh failed"
                             } finally {
@@ -320,6 +322,8 @@ fun DashboardScreen(
                                     try {
                                         val target = monitors.firstOrNull { it.id == id } ?: return@launch
                                         if (target.active) repository.pauseMonitor(id) else repository.resumeMonitor(id)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         error = e.message ?: "Action failed"
                                     } finally {
@@ -347,6 +351,8 @@ fun DashboardScreen(
                                 scope.launch {
                                     try {
                                         if (monitor.active) repository.pauseMonitor(monitor.id) else repository.resumeMonitor(monitor.id)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         error = e.message ?: "Action failed"
                                     } finally {

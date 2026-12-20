@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.kumadroid.app.data.Beat
 import org.kumadroid.app.data.KumaRepository
@@ -86,6 +87,8 @@ fun MonitorEventsScreen(
                 beats = repository.getMonitorBeats(monitorId, period)
             }
             error = ""
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Could not load heartbeats"
             if (reset) {

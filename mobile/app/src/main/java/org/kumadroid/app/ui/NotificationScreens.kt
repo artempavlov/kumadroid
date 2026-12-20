@@ -78,6 +78,9 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("telegramChatID", "Chat ID"),
         NotificationField("telegramMessageThreadID", "Message thread ID", numeric = true),
         NotificationField("telegramServerUrl", "Telegram server URL"),
+        NotificationField("telegramUseTemplate", "Use message template", toggle = true),
+        NotificationField("telegramSendSilently", "Send silently", toggle = true),
+        NotificationField("telegramProtectContent", "Protect content", toggle = true),
         NotificationField("telegramTemplate", "Message template", multiline = true),
         NotificationField("telegramTemplateParseMode", "Template parse mode"),
     ),
@@ -90,12 +93,18 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("postName", "Forum post name"),
         NotificationField("discordMessageTemplate", "Message template", multiline = true),
         NotificationField("discordMessageFormat", "Message format"),
+        NotificationField("disableUrl", "Disable URL button", toggle = true),
+        NotificationField("discordSuppressNotifications", "Suppress notifications", toggle = true),
     ),
     "slack" to listOf(
         NotificationField("slackwebhookURL", "Webhook URL", secret = true),
         NotificationField("slackusername", "Username"),
         NotificationField("slackiconemo", "Icon emoji"),
         NotificationField("slackchannel", "Channel"),
+        NotificationField("slackrichmessage", "Send rich messages", toggle = true),
+        NotificationField("slackIncludeGroupName", "Include group name", toggle = true),
+        NotificationField("slackUseTemplate", "Use message template", toggle = true),
+        NotificationField("slackchannelnotify", "Notify channel", toggle = true),
         NotificationField("slackTemplate", "Message template", multiline = true),
     ),
     "webhook" to listOf(
@@ -119,6 +128,14 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("smtpBCC", "BCC"),
         NotificationField("customSubject", "Custom subject"),
         NotificationField("customBody", "Custom body", multiline = true),
+        NotificationField("htmlBody", "HTML body", toggle = true),
+        NotificationField("smtpAdditionalHeaders", "Additional headers", multiline = true),
+        NotificationField("smtpDkimDomain", "DKIM domain"),
+        NotificationField("smtpDkimKeySelector", "DKIM key selector"),
+        NotificationField("smtpDkimPrivateKey", "DKIM private key", secret = true, multiline = true),
+        NotificationField("smtpDkimHashAlgo", "DKIM hash algorithm"),
+        NotificationField("smtpDkimheaderFieldNames", "DKIM header field names"),
+        NotificationField("smtpDkimskipFields", "DKIM skip fields"),
     ),
     "gotify" to listOf(
         NotificationField("gotifyserverurl", "Server URL"),
@@ -133,7 +150,10 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("ntfypassword", "Password", secret = true),
         NotificationField("ntfyaccesstoken", "Access token", secret = true),
         NotificationField("ntfyPriority", "Priority", numeric = true),
+        NotificationField("ntfyPriorityDown", "Priority when down", numeric = true),
         NotificationField("ntfyIcon", "Icon URL"),
+        NotificationField("ntfyCall", "Call / phone number"),
+        NotificationField("ntfyUseTemplate", "Use message template", toggle = true),
         NotificationField("ntfyCustomTitle", "Custom title"),
         NotificationField("ntfyCustomMessage", "Custom message", multiline = true),
     ),
@@ -143,11 +163,13 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("pushoverdevice", "Device"),
         NotificationField("pushovertitle", "Title"),
         NotificationField("pushoverpriority", "Priority", numeric = true),
-        NotificationField("pushoversounds", "Sound"),
+        NotificationField("pushoversounds", "Sound (down)"),
+        NotificationField("pushoversounds_up", "Sound (up)"),
         NotificationField("pushoverttl", "TTL", numeric = true),
     ),
     "teams" to listOf(
         NotificationField("webhookUrl", "Webhook URL", secret = true),
+        NotificationField("teamsEnableTags", "Enable tags", toggle = true),
     ),
     "mattermost" to listOf(
         NotificationField("mattermostWebhookUrl", "Webhook URL", secret = true),
@@ -158,6 +180,8 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
     ),
     "GoogleChat" to listOf(
         NotificationField("googleChatWebhookURL", "Webhook URL", secret = true),
+        NotificationField("googleChatMaxRetries", "Maximum retries", numeric = true),
+        NotificationField("googleChatUseTemplate", "Use message template", toggle = true),
         NotificationField("googleChatTemplate", "Message template", multiline = true),
     ),
     "apprise" to listOf(
@@ -168,6 +192,7 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("signalURL", "Signal API URL", secret = true),
         NotificationField("signalNumber", "Sender number"),
         NotificationField("signalRecipients", "Recipients"),
+        NotificationField("signalUseTemplate", "Use message template", toggle = true),
         NotificationField("signalTemplate", "Message template", multiline = true),
     ),
     "twilio" to listOf(
@@ -182,6 +207,7 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("homeserverUrl", "Homeserver URL"),
         NotificationField("accessToken", "Access token", secret = true),
         NotificationField("internalRoomId", "Room ID"),
+        NotificationField("matrixUseTemplate", "Use message template", toggle = true),
         NotificationField("matrixTemplate", "Message template", multiline = true),
     ),
     "rocket.chat" to listOf(
@@ -384,6 +410,8 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
                                     try {
                                         val message = repository.testNotification(notification)
                                         testResults = testResults + (id to (true to message))
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         testResults = testResults + (id to (false to (e.message ?: "Test failed")))
                                     } finally {
@@ -421,6 +449,8 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
                 try {
                     repository.deleteNotification(notification.long("id"))
                     deleting = null
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     error = e.message ?: "Could not delete notification"
                     deleting = null
@@ -536,6 +566,8 @@ private fun NotificationEditor(
                 listOf("type", "name", "active", "isDefault", "applyExisting").forEach { parsed.remove(it) }
             }
             parsed.toString()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             if (rawMode) rawText else config.toString()
         }
@@ -578,6 +610,8 @@ private fun NotificationEditor(
     } catch (e: IllegalArgumentException) {
         error = e.message ?: "Invalid notification configuration."
         null
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
     } catch (e: Exception) {
         error = "Configuration is not valid JSON: ${e.message}"
         null
@@ -598,6 +632,8 @@ private fun NotificationEditor(
     fun editRawJson() {
         val snapshot = try {
             currentConfig()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Configuration is not valid."
             return
@@ -617,6 +653,8 @@ private fun NotificationEditor(
                 repository.saveNotification(payload, notificationId)
                 repository.notify(if (isNew) "Notification created." else "Notification saved.")
                 onBack()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.message ?: "Could not save notification"
             } finally {
@@ -635,6 +673,8 @@ private fun NotificationEditor(
                 val payload = configOrError() ?: return@launch
                 testResult = repository.testNotification(payload)
                 testOk = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 testResult = e.message ?: "Test failed"
                 testOk = false

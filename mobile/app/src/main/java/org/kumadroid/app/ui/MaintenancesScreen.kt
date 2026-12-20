@@ -90,9 +90,15 @@ fun MaintenancesScreen(
                             try {
                                 if (maintenance.active) repository.pauseMaintenance(maintenance.id)
                                 else repository.resumeMaintenance(maintenance.id)
-                                runCatching { repository.refreshAll() }.onFailure {
+                                try {
+                                    repository.refreshAll()
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
                                     repository.notify("Maintenance updated, but the list could not be refreshed.")
                                 }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 error = e.message ?: "Could not update maintenance"
                             } finally {
@@ -119,6 +125,8 @@ fun MaintenancesScreen(
                         try {
                             repository.deleteMaintenance(target.id)
                             deleteTarget = null
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             error = e.message ?: "Could not delete maintenance"
                         } finally {

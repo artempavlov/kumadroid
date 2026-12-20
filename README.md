@@ -49,7 +49,7 @@ Android Keystore. It does not store your password.
 - Create manual, one-time, recurring, or cron-based maintenance windows. Set the time window and
   time zone, select monitors and status pages, or copy an existing window.
 - Preview public status pages, including monitor groups, page logo, tags, certificate expiry,
-  last-heartbeat mode, footer and one-sided maintenance dates. Edit their groups, theme, logo URL,
+  last-heartbeat mode, footer and scheduled maintenance times. Edit their groups, theme, logo URL,
   custom CSS, analytics, footer, and domain names.
 - Post, edit, resolve, pin, or delete incidents.
 - Manage tags, Docker hosts, proxies, and remote browsers (WebSocket `ws://`/`wss://` endpoints).
@@ -74,7 +74,7 @@ bindings.
 
 - The native public status page preview cannot execute a page's custom CSS or analytics scripts
   and does not apply its theme or RSS title. It does render logo, tags, certificate expiry,
-  last-heartbeat mode, footer, one-sided maintenance dates and recurring time ranges.
+  last-heartbeat mode, footer and scheduled maintenance times.
 - Status pages can be edited but not unpublished from the app: Uptime Kuma 2.5.5 keeps the
   server-side `published` value unchanged when the page is saved.
 - The editor exposes SNMPv3 fields, but Uptime Kuma 2.5.5 does not persist or return the
@@ -83,6 +83,8 @@ bindings.
   server does not generate rules for `lastDay2`–`lastDay4` yet.
 - Polling of non-important monitor event history is bounded by the server's period response;
   only important events are paginated.
+- The notification editor provides guided fields for common providers; other providers and
+  remaining advanced fields stay editable as raw JSON.
 - When setting a new password, the app checks for at least six characters and two character
   classes (lowercase, uppercase, digits or symbols). The server makes the final decision.
 

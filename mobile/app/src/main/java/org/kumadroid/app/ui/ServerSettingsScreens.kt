@@ -92,6 +92,8 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
             domainDays = loaded.optJSONArray("domainExpiryNotifyDays")?.joinInts() ?: "7, 14, 21"
             retentionDays = loaded.optInt("keepDataPeriodDays", 180).toString()
             authWasDisabled = loaded.bool("disableAuth")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Could not load settings"
         }
@@ -182,6 +184,8 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                             scope.launch {
                                 try {
                                     chromeResult = true to repository.testChrome(s.str("chromeExecutable"))
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     chromeResult = false to (e.message ?: "Could not start Chrome")
                                 } finally {
@@ -273,6 +277,8 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 authWasDisabled = next.bool("disableAuth")
                                 currentPassword = ""
                                 repository.notify("Settings saved.")
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 error = e.message ?: "Could not save settings"
                             } finally {
@@ -390,6 +396,8 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     newPassword = ""
                                     confirmPassword = ""
                                     repository.notify("Password changed.")
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     error = e.message ?: "Could not change password"
                                 } finally {
@@ -448,6 +456,8 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                         token = ""
                                         tokenValid = false
                                         setupDialogError = ""
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         error = e.message ?: "Could not start 2FA setup"
                                     } finally {
@@ -504,6 +514,8 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                             repository.disconnectOtherClients()
                             repository.notify("Other sessions disconnected.")
                             confirmDisconnect = false
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             error = e.message ?: "Could not disconnect sessions"
                         } finally {
@@ -545,6 +557,8 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     try {
                                         tokenValid = repository.verifyToken(token, faPassword)
                                         if (!tokenValid) setupDialogError = "The code is not valid. Check the device clock and try again."
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         setupDialogError = e.message ?: "Could not verify code"
                                     } finally {
@@ -576,6 +590,8 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     twoFa = true
                                     closeSetupDialog()
                                     repository.notify("Two-factor authentication enabled.")
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     setupDialogError = e.message ?: "Could not enable 2FA"
                                 } finally {
@@ -620,6 +636,8 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     faPassword = ""
                                     disabling = false
                                     repository.notify("Two-factor authentication disabled.")
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     disableError = e.message ?: "Could not disable 2FA"
                                 } finally {
@@ -656,6 +674,8 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
             try {
                 databaseSize = repository.getDatabaseSize().long("size")
                 sizeError = ""
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 sizeError = e.message ?: "Could not read database size"
             }
@@ -667,6 +687,8 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
             val loaded = repository.getSettings()
             settings = loaded
             retention = loaded.optInt("keepDataPeriodDays", 180).toString()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Could not load settings"
         }
@@ -704,6 +726,8 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     repository.setSettings(next)
                                     settings = next
                                     repository.notify("Retention updated.")
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     error = e.message ?: "Could not save retention"
                                 } finally {
@@ -731,6 +755,8 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     repository.shrinkDatabase()
                                     loadSize()
                                     repository.notify("Database compacted.")
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     error = e.message ?: "Could not compact database"
                                 } finally {
@@ -775,6 +801,8 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         repository.clearStatistics()
                         loadSize()
                         repository.notify("Statistics cleared.")
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         error = e.message ?: "Could not clear statistics"
                     } finally {

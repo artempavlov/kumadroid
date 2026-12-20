@@ -65,6 +65,8 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
             settingsLoadError = ""
             try {
                 repository.loadSettings()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 settingsLoadError = e.message ?: "Could not load server settings"
             }
@@ -76,6 +78,8 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
         if (!connected) return@LaunchedEffect
         try {
             repository.joinCloudflared()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Could not load Cloudflare Tunnel status"
         }
@@ -93,6 +97,8 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
             try {
                 repository.startCloudflared(token.trim())
                 repository.notify("Cloudflare Tunnel started.")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.message ?: "Could not start cloudflared"
             } finally {
@@ -105,6 +111,8 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
         try {
             repository.stopCloudflared(secret)
             repository.notify("Cloudflare Tunnel stopped.")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Could not stop cloudflared"
         } finally {
@@ -134,6 +142,8 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
         scope.launch {
             val loadedSettings = try {
                 repository.loadSettings()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 settingsLoadError = e.message ?: "Could not load server settings"
                 null
@@ -213,6 +223,8 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
                                         repository.removeCloudflaredToken()
                                         if (token == previousSavedToken) token = ""
                                         repository.notify("Saved tunnel token removed.")
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         error = e.message ?: "Could not remove token"
                                     } finally {

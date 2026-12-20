@@ -82,6 +82,21 @@ import org.kumadroid.app.data.str
 
 private data class ChartPeriod(val label: String, val hours: Int)
 
+internal fun mergeMonitorBeatsForPeriod(
+    history: List<Beat>,
+    live: List<Beat>,
+    historyHours: Int,
+    nowMillis: Long = System.currentTimeMillis(),
+): List<Beat> {
+    val cutoff = nowMillis - historyHours.coerceAtLeast(0).toLong() * 3_600_000L
+    return (history + live.filter { it.timeMillis >= cutoff })
+        .distinctBy {
+            "${it.monitorId}|${it.time}|${it.status}|${it.msg}|${it.ping}|${it.important}|" +
+                "${it.retries}|${it.duration}|${it.downCount}|${it.response}"
+        }
+        .sortedBy { it.timeMillis }
+}
+
 /** Counts leaf monitor descendants under [rootId]; groups are containers, not monitors. */
 internal fun countDescendantMonitors(monitors: List<Monitor>, rootId: Long): Int {
     val childrenByParent = monitors.groupBy { it.parent }
@@ -253,12 +268,11 @@ fun MonitorDetailScreen(
         return
     }
 
-    val beats = (history + liveBeats[monitorId].orEmpty())
-        .distinctBy {
-            "${it.monitorId}|${it.time}|${it.status}|${it.msg}|${it.ping}|${it.important}|" +
-                "${it.retries}|${it.duration}|${it.downCount}|${it.response}"
-        }
-        .sortedBy { it.timeMillis }
+    val beats = mergeMonitorBeatsForPeriod(
+        history = history,
+        live = liveBeats[monitorId].orEmpty(),
+        historyHours = historyHours,
+    )
     val status = statusForMonitor(monitor, beats)
     val last = beats.lastOrNull()
     val uptime24 = uptime["${monitorId}_24"]
@@ -300,6 +314,8 @@ fun MonitorDetailScreen(
                                         scope.launch {
                                             try {
                                                 if (monitor.active) repository.pauseMonitor(monitor.id) else repository.resumeMonitor(monitor.id)
+                                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                                throw e
                                             } catch (e: Exception) {
                                                 error = e.message ?: "Action failed"
                                             } finally {
@@ -768,6 +784,8 @@ fun MonitorDetailScreen(
                     try {
                         repository.deleteMonitor(monitor.id, true)
                         onDeleted()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         error = e.message ?: "Delete failed"
                     }
@@ -795,6 +813,8 @@ fun MonitorDetailScreen(
                             try {
                                 history = repository.getMonitorBeats(monitor.id, historyHours)
                                 historyError = ""
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 historyError = e.message ?: "Events cleared, but heartbeats could not be reloaded"
                             }
@@ -805,6 +825,8 @@ fun MonitorDetailScreen(
                             historyError = ""
                             chartError = ""
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         error = e.message ?: "Action failed"
                     }

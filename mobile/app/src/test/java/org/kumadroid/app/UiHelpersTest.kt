@@ -11,17 +11,30 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.kumadroid.app.data.Beat
 import org.kumadroid.app.data.KumaException
 import org.kumadroid.app.data.KumaSocket
+import org.kumadroid.app.data.KumaStatus
 import org.kumadroid.app.data.MonitorCatalog
 import org.kumadroid.app.data.chromeTestMessage
 import org.kumadroid.app.data.normalizeServerUrl
 import org.kumadroid.app.data.resolveImageUrl
 import org.kumadroid.app.data.runtimeLabel
+import org.kumadroid.app.data.sameServerUrl
+import org.kumadroid.app.ui.STATUS_PAGE_ALL_DOWN
+import org.kumadroid.app.ui.STATUS_PAGE_ALL_UP
+import org.kumadroid.app.ui.STATUS_PAGE_PARTIAL_DOWN
+import org.kumadroid.app.ui.certificateExpiryStatus
+import org.kumadroid.app.ui.formatApiKeyExpiryForServer
 import org.kumadroid.app.ui.formatMaintenanceTime
 import org.kumadroid.app.ui.humanInterval
+import org.kumadroid.app.ui.isValidApiKeyExpiry
 import org.kumadroid.app.ui.isValidRemoteBrowserUrl
+import org.kumadroid.app.ui.maintenanceScheduleLines
+import org.kumadroid.app.ui.mergeMonitorBeatsForPeriod
 import org.kumadroid.app.ui.normalizeNotificationNumbers
+import org.kumadroid.app.ui.overallStatusFromHeartbeats
+import java.time.Instant
 import java.util.Locale
 
 class UiHelpersTest {
@@ -159,5 +172,151 @@ class UiHelpersTest {
         assertFalse(normalized.has("nothing"))
         assertEquals(12, normalized.get("max"))
         assertEquals("587", raw.getString("port"))
+    }
+
+    @Test
+    fun `server URL comparison keeps path case sensitive`() {
+        assertTrue(sameServerUrl("https://kuma.example.com/Path", "https://KUMA.example.com/Path/"))
+        assertTrue(sameServerUrl("https://kuma.example.com:443/kuma", "https://kuma.example.com/kuma/"))
+        assertFalse(sameServerUrl("https://kuma.example.com/Path", "https://kuma.example.com/path"))
+        assertFalse(sameServerUrl("https://kuma.example.com:8443/kuma", "https://kuma.example.com/kuma"))
+    }
+
+    @Test
+    fun `api key expiry accepts server datetime with optional seconds`() {
+        assertTrue(isValidApiKeyExpiry(""))
+        assertTrue(isValidApiKeyExpiry("2027-12-31 18:30"))
+        assertTrue(isValidApiKeyExpiry("2027-12-31 18:30:15"))
+        assertFalse(isValidApiKeyExpiry("2027-12-31"))
+        assertFalse(isValidApiKeyExpiry("2027-02-30 10:00"))
+        assertFalse(isValidApiKeyExpiry("2027-12-31 25:00"))
+        assertEquals("2027-12-31 18:30:00", formatApiKeyExpiryForServer("2027-12-31 18:30"))
+        assertEquals("2027-12-31 18:30:15", formatApiKeyExpiryForServer(" 2027-12-31 18:30:15 "))
+        assertNull(formatApiKeyExpiryForServer(""))
+    }
+
+    @Test
+    fun `certificate badge ignores monitors without certificate data`() {
+        assertNull(
+            certificateExpiryStatus(
+                JSONObject().put("certExpiryDaysRemaining", "").put("validCert", false),
+            ),
+        )
+        assertNull(certificateExpiryStatus(JSONObject()))
+
+        val healthy = certificateExpiryStatus(
+            JSONObject().put("certExpiryDaysRemaining", 30).put("validCert", true),
+        )!!
+        assertEquals("Certificate expires in 30 days", healthy.message)
+        assertTrue(healthy.good)
+
+        val expiringToday = certificateExpiryStatus(
+            JSONObject().put("certExpiryDaysRemaining", 0).put("validCert", true),
+        )!!
+        assertEquals("Certificate expires today", expiringToday.message)
+        assertFalse(expiringToday.good)
+
+        val invalid = certificateExpiryStatus(
+            JSONObject().put("certExpiryDaysRemaining", 30).put("validCert", false),
+        )!!
+        assertEquals("Certificate invalid", invalid.message)
+        assertFalse(invalid.good)
+
+        val expired = certificateExpiryStatus(
+            JSONObject().put("certExpiryDaysRemaining", -1).put("validCert", true),
+        )!!
+        assertEquals("Certificate expired", expired.message)
+        assertFalse(expired.good)
+    }
+
+    @Test
+    fun `maintenance notice renders manual and timeslot schedules`() {
+        val manual = JSONObject()
+            .put("strategy", "manual")
+            .put("dateRange", JSONArray().put("2026-12-20 10:00:00").put("2026-12-20 11:00:00"))
+        assertEquals(listOf("Manual"), maintenanceScheduleLines(manual))
+
+        val single = JSONObject()
+            .put("strategy", "single")
+            .put("timezone", "Asia/Yekaterinburg")
+            .put("timezoneOffset", "+05:00")
+            .put(
+                "timeslotList",
+                JSONArray().put(
+                    JSONObject()
+                        .put("startDate", "2026-12-20 02:00:00")
+                        .put("endDate", "2026-12-20 03:00:00"),
+                ),
+            )
+        assertEquals(
+            listOf(
+                "2026-12-20 02:00 – 2026-12-20 03:00",
+                "UTC+05:00 Asia/Yekaterinburg",
+            ),
+            maintenanceScheduleLines(single),
+        )
+
+        val cron = JSONObject()
+            .put("strategy", "cron")
+            .put("timezone", "Europe/Moscow")
+            .put("timezoneOffset", "+03:00")
+            .put(
+                "timeslotList",
+                JSONArray().put(
+                    JSONObject()
+                        .put("startDate", "2026-12-20T02:00:00Z")
+                        .put("endDate", "2026-12-20T02:30:00Z"),
+                ),
+            )
+        assertEquals(
+            listOf(
+                "2026-12-20 05:00 – 2026-12-20 05:30",
+                "UTC+03:00 Europe/Moscow",
+            ),
+            maintenanceScheduleLines(cron),
+        )
+        assertEquals(emptyList<String>(), maintenanceScheduleLines(JSONObject().put("strategy", "cron")))
+    }
+
+    @Test
+    fun `overall status matches Uptime Kuma heartbeat rules`() {
+        assertEquals(-1, overallStatusFromHeartbeats(emptyList()))
+        assertEquals(STATUS_PAGE_ALL_UP, overallStatusFromHeartbeats(listOf(KumaStatus.UP, KumaStatus.UP)))
+        assertEquals(
+            STATUS_PAGE_PARTIAL_DOWN,
+            overallStatusFromHeartbeats(listOf(KumaStatus.UP, KumaStatus.DOWN)),
+        )
+        assertEquals(STATUS_PAGE_ALL_DOWN, overallStatusFromHeartbeats(listOf(KumaStatus.DOWN)))
+        assertEquals(STATUS_PAGE_ALL_DOWN, overallStatusFromHeartbeats(listOf(KumaStatus.PENDING)))
+        assertEquals(
+            STATUS_PAGE_PARTIAL_DOWN,
+            overallStatusFromHeartbeats(listOf(KumaStatus.UP, KumaStatus.PENDING)),
+        )
+        assertEquals(
+            KumaStatus.MAINTENANCE,
+            overallStatusFromHeartbeats(listOf(KumaStatus.UP, KumaStatus.MAINTENANCE, KumaStatus.DOWN)),
+        )
+    }
+
+    @Test
+    fun `monitor detail drops live beats older than selected history period`() {
+        val now = 1_800_000_000_000L
+        fun beat(time: String, status: Int, msg: String) = Beat(
+            JSONObject()
+                .put("monitorID", 7)
+                .put("time", time)
+                .put("status", status)
+                .put("msg", msg),
+        )
+        val history = beat(Instant.ofEpochMilli(now - 48 * 3_600_000L).toString(), 1, "server-history")
+        val liveRecent = beat(Instant.ofEpochMilli(now - 2 * 3_600_000L).toString(), 0, "recent-live")
+        val liveOld = beat(Instant.ofEpochMilli(now - 30 * 3_600_000L).toString(), 1, "stale-live")
+        val merged = mergeMonitorBeatsForPeriod(
+            history = listOf(history),
+            live = listOf(liveRecent, liveOld),
+            historyHours = 24,
+            nowMillis = now,
+        )
+        assertEquals(listOf("server-history", "recent-live"), merged.map { it.msg })
     }
 }

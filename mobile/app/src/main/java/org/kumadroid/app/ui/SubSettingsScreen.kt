@@ -56,7 +56,30 @@ import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.str
 import org.kumadroid.app.data.stringList
-import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+
+private val API_KEY_EXPIRY_INPUT = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+    .withResolverStyle(ResolverStyle.STRICT)
+private val API_KEY_EXPIRY_INPUT_SECONDS = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
+    .withResolverStyle(ResolverStyle.STRICT)
+private val API_KEY_EXPIRY_SERVER = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
+    .withResolverStyle(ResolverStyle.STRICT)
+
+internal fun parseApiKeyExpiry(value: String): LocalDateTime? {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty()) return null
+    return runCatching { LocalDateTime.parse(trimmed, API_KEY_EXPIRY_INPUT) }
+        .recoverCatching { LocalDateTime.parse(trimmed, API_KEY_EXPIRY_INPUT_SECONDS) }
+        .getOrNull()
+}
+
+internal fun isValidApiKeyExpiry(value: String): Boolean =
+    value.isBlank() || parseApiKeyExpiry(value) != null
+
+internal fun formatApiKeyExpiryForServer(value: String): String? =
+    parseApiKeyExpiry(value)?.format(API_KEY_EXPIRY_SERVER)
 
 object SubSettingsScreen {
     enum class Kind { ApiKeys, DockerHosts, Proxies, RemoteBrowsers, General, Security, Data, About }
@@ -139,6 +162,8 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 scope.launch {
                                     try {
                                         repository.setApiKeyActive(id, enabled)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         error = e.message ?: "Could not update key"
                                     } finally {
@@ -162,7 +187,7 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
         var dialogError by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         val trimmedExpires = expires.trim()
-        val expiresValid = trimmedExpires.isEmpty() || runCatching { LocalDate.parse(trimmedExpires) }.isSuccess
+        val expiresValid = isValidApiKeyExpiry(trimmedExpires)
         AlertDialog(
             onDismissRequest = { if (!busy) adding = false },
             title = { Text("New API key") },
@@ -175,9 +200,9 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                         expires,
                         { expires = it; dialogError = "" },
                         supporting = if (!expiresValid) {
-                            "Use YYYY-MM-DD (for example 2027-12-31) or leave empty."
+                            "Use YYYY-MM-DD HH:mm (for example 2027-12-31 18:00) or leave empty."
                         } else {
-                            "Optional. Format YYYY-MM-DD; empty means no expiry."
+                            "Optional. Format YYYY-MM-DD HH:mm; empty means no expiry."
                         },
                     )
                     if (dialogError.isNotBlank()) {
@@ -196,8 +221,13 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                             error = ""
                             scope.launch {
                                 try {
-                                    clearKey = repository.addApiKey(name.trim(), trimmedExpires)
+                                    clearKey = repository.addApiKey(
+                                        name.trim(),
+                                        formatApiKeyExpiryForServer(trimmedExpires).orEmpty(),
+                                    )
                                     adding = false
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     dialogError = e.message ?: "Could not create key"
                                 } finally {
@@ -259,6 +289,8 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                 scope.launch {
                     try {
                         repository.deleteApiKey(key.long("id"))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         error = e.message ?: "Could not delete key"
                     } finally {
@@ -329,6 +361,8 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     try {
                                         val ok = repository.testDockerHost(host)
                                         testResults = testResults + (hostId to (true to ok))
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         testResults = testResults + (hostId to (false to (e.message ?: "Connection failed")))
                                     } finally {
@@ -386,6 +420,8 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     repository.saveDockerHost(body, target?.long("id"))
                                     creating = false
                                     editing = null
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     dialogError = e.message ?: "Could not save host"
                                 } finally {
@@ -409,6 +445,8 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 scope.launch {
                     try {
                         repository.deleteDockerHost(host.long("id"))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         error = e.message ?: "Could not delete host"
                     } finally {
@@ -542,6 +580,8 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     repository.saveProxy(body, target?.long("id"))
                                     creating = false
                                     editing = null
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     dialogError = e.message ?: "Could not save proxy"
                                 } finally {
@@ -565,6 +605,8 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                 scope.launch {
                     try {
                         repository.deleteProxy(proxy.long("id"))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         error = e.message ?: "Could not delete proxy"
                     } finally {
@@ -634,6 +676,8 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                                     try {
                                         val ok = repository.testRemoteBrowser(browser)
                                         testResults = testResults + (browserId to (true to ok))
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         testResults = testResults + (browserId to (false to (e.message ?: "Connection failed")))
                                     } finally {
@@ -693,6 +737,8 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                                     repository.saveRemoteBrowser(JSONObject().put("name", name.trim()).put("url", trimmedUrl), target?.long("id"))
                                     creating = false
                                     editing = null
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     dialogError = e.message ?: "Could not save browser"
                                 } finally {
@@ -716,6 +762,8 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                 scope.launch {
                     try {
                         repository.deleteRemoteBrowser(browser.long("id"))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         error = e.message ?: "Could not delete browser"
                     } finally {

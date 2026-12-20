@@ -91,6 +91,8 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
             nextCursor = ack.optString("nextCursor").takeIf { it.isNotBlank() && it != "null" }
             hasMore = ack.optBoolean("hasMore")
             error = ""
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "Could not load incidents"
         } finally {
@@ -152,6 +154,8 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
                             try {
                                 try {
                                     repository.resolveIncident(slug, id)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     error = e.message ?: "Could not resolve incident"
                                     return@launch
@@ -191,6 +195,8 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
                             try {
                                 try {
                                     repository.unpinIncidents(slug)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     error = e.message ?: "Could not unpin incidents"
                                     return@launch
@@ -226,6 +232,8 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
                         try {
                             if (id != null && id > 0) repository.editIncident(slug, id, payload)
                             else repository.postIncident(slug, payload)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             editorError = e.message ?: "Could not save incident"
                             return@launch
@@ -258,6 +266,8 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
                         try {
                             try {
                                 repository.deleteIncident(slug, id)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 error = e.message ?: "Could not delete incident"
                                 return@launch
