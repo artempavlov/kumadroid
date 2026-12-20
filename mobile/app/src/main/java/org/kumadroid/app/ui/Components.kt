@@ -57,12 +57,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -291,6 +294,7 @@ fun Field(
     trailing: @Composable (() -> Unit)? = null,
     isError: Boolean = false,
     onDone: (() -> Unit)? = null,
+    contentType: ContentType? = null,
 ) {
     OutlinedTextField(
         value = value,
@@ -303,7 +307,9 @@ fun Field(
         enabled = enabled,
         minLines = minLines,
         maxLines = maxLines,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(contentType?.let { type -> Modifier.semantics { this.contentType = type } } ?: Modifier),
         shape = RoundedCornerShape(12.dp),
         keyboardOptions = KeyboardOptions(
             keyboardType = keyboardType,
@@ -325,6 +331,7 @@ fun PasswordField(
     enabled: Boolean = true,
     isError: Boolean = false,
     onDone: (() -> Unit)? = null,
+    contentType: ContentType? = null,
 ) {
     var visible by remember { mutableStateOf(false) }
     OutlinedTextField(
@@ -336,7 +343,9 @@ fun PasswordField(
         isError = isError,
         singleLine = true,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(contentType?.let { type -> Modifier.semantics { this.contentType = type } } ?: Modifier),
         shape = RoundedCornerShape(12.dp),
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Password,

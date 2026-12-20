@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -256,6 +257,7 @@ fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
                 keyboardType = KeyboardType.Text,
                 enabled = !loading,
                 onDone = { submit() },
+                contentType = ContentType.Username,
             )
             PasswordField(
                 label = "Password",
@@ -263,6 +265,7 @@ fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
                 onValueChange = { password = it; error = "" },
                 enabled = !loading,
                 onDone = { submit() },
+                contentType = ContentType.Password,
             )
             if (needsTotp) {
                 Field(
@@ -358,6 +361,7 @@ fun SetupScreen(repository: KumaRepository, onEditServer: () -> Unit) {
                 { username = it; error = "" },
                 enabled = !loading,
                 onDone = { submit() },
+                contentType = ContentType.NewUsername,
             )
             PasswordField(
                 "Password",
@@ -367,6 +371,7 @@ fun SetupScreen(repository: KumaRepository, onEditServer: () -> Unit) {
                 enabled = !loading,
                 isError = password.isNotEmpty() && !isStrongPassword(password),
                 onDone = { submit() },
+                contentType = ContentType.NewPassword,
             )
             PasswordField(
                 "Confirm password",
@@ -376,6 +381,7 @@ fun SetupScreen(repository: KumaRepository, onEditServer: () -> Unit) {
                 isError = confirm.isNotEmpty() && confirm != password,
                 supporting = if (confirm.isNotEmpty() && confirm != password) "Passwords do not match." else null,
                 onDone = { submit() },
+                contentType = ContentType.NewPassword,
             )
             if (error.isNotBlank()) {
                 Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

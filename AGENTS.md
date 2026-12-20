@@ -70,6 +70,9 @@ absolute paths into project configuration.
   `ui/Nav.kt`.
 - Destructive actions use `ConfirmDialog`.
 - Loading states use the shared components in `ui/Components.kt`.
+- Login and setup fields set Compose `ContentType` semantics (`Username`, `Password`, `NewUsername`,
+  `NewPassword`) on `Field`/`PasswordField` so password managers such as Bitwarden can autofill
+  them. Keep the Compose BOM at 2025.06.01 or newer for semantic autofill support.
 - Keep UI text in English to match the rest of the app, unless a screen is explicitly localized.
 - Update `README.md` and this file when adding a feature, command, or protocol constraint.
 
@@ -95,7 +98,8 @@ breaks upgrades for every installed copy.
 Every push to `main` publishes a release tagged `v<base>-main.<short sha>`. Pushing a `vX.Y.Z`
 tag publishes a stable release. The workflow injects `versionName` from the tag and `versionCode`
 from the workflow run number through the `kumadroid.versionName` and `kumadroid.versionCode` Gradle
-properties.
+properties. Bump the fallback `versionCode` and `versionName` in `mobile/app/build.gradle.kts` on
+every app update.
 
 ## Verification
 
