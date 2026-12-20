@@ -48,6 +48,7 @@ import org.kumadroid.app.data.switchMonitorType
 import org.kumadroid.app.data.validateMonitorInput
 import org.kumadroid.app.data.MonitorCatalog.draft
 import org.kumadroid.app.data.bool
+import org.kumadroid.app.data.isMqttWebsocketHostname
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.numOr
 import org.kumadroid.app.data.str
@@ -302,10 +303,6 @@ fun MonitorEditScreen(
             saveError = "SNMP OID is required."
             return
         }
-        if (type == "sftp" && json.str("sshAuthMethod", "password") == "privateKey" && json.str("sshPrivateKey").isBlank()) {
-            saveError = "SSH private key is required."
-            return
-        }
         if (MonitorCatalog.isDatabase(type) && json.str("databaseConnectionString").isBlank()) {
             saveError = "Connection string is required."
             return
@@ -399,7 +396,7 @@ fun MonitorEditScreen(
             MonitorCatalog.defaultPort(type, json.str("subtype"))
         }
         if ((MonitorCatalog.usesPort(type) || type == "port") && port !in 1..65535) {
-            saveError = "Port must be between 1 and 65535."
+            saveError = if (port == 0) "Port is required." else "Port must be between 1 and 65535."
             return
         }
         payload.put("port", port)
@@ -759,7 +756,16 @@ fun MonitorEditScreen(
                     }
                     else -> {
                         if (MonitorCatalog.usesHostname(type)) {
-                            Field("Hostname", current.text("hostname"), { current.set("hostname", it) })
+                            Field(
+                                "Hostname",
+                                current.text("hostname"),
+                                { current.set("hostname", it) },
+                                supporting = if (type == "mqtt") {
+                                    "Include the scheme, for example mqtt://broker:1883, mqtts://broker:8883, ws://broker:8083 or wss://broker:8084."
+                                } else {
+                                    null
+                                },
+                            )
                         }
                         if (MonitorCatalog.usesPort(type) || type == "port") {
                             Field(
@@ -968,7 +974,9 @@ fun MonitorEditScreen(
                     Field("Username", current.text("mqttUsername"), { current.set("mqttUsername", it) })
                     PasswordField("Password", current.text("mqttPassword"), { current.set("mqttPassword", it) })
                     Field("Topic", current.text("mqttTopic"), { current.set("mqttTopic", it) })
-                    Field("WebSocket path", current.text("mqttWebsocketPath"), { current.set("mqttWebsocketPath", it) })
+                    if (isMqttWebsocketHostname(current.text("hostname"))) {
+                        Field("WebSocket path", current.text("mqttWebsocketPath"), { current.set("mqttWebsocketPath", it) })
+                    }
                     PickerField(
                         "Check type", current.text("mqttCheckType", "keyword"),
                         listOf("keyword", "json-query").map { it to it },

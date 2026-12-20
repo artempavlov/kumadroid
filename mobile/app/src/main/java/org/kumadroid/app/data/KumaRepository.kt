@@ -38,6 +38,38 @@ data class ServerProfile(
     val insecure: Boolean,
 )
 
+internal enum class CloudflaredStartOutcome { Started, Failed, TimedOut }
+
+/**
+ * Waits for cloudflared to report either a running state or an error emitted by
+ * the server. The server's start request has no acknowledgement, so failures
+ * are only visible through the cloudflared_errorMessage event; waiting solely
+ * on `running` turns every start error into a 15 second timeout.
+ */
+internal suspend fun awaitCloudflaredStart(
+    running: StateFlow<Boolean>,
+    error: StateFlow<String>,
+    timeoutMs: Long = 15_000L,
+): CloudflaredStartOutcome {
+    if (running.value) return CloudflaredStartOutcome.Started
+    if (error.value.isNotBlank()) return CloudflaredStartOutcome.Failed
+    return withTimeoutOrNull(timeoutMs) {
+        coroutineScope {
+            val runningJob = async { running.first { it } }
+            val errorJob = async { error.first { it.isNotBlank() } }
+            try {
+                select<CloudflaredStartOutcome> {
+                    runningJob.onAwait { CloudflaredStartOutcome.Started }
+                    errorJob.onAwait { CloudflaredStartOutcome.Failed }
+                }
+            } finally {
+                runningJob.cancel()
+                errorJob.cancel()
+            }
+        }
+    } ?: CloudflaredStartOutcome.TimedOut
+}
+
 internal fun normalizeServerUrl(raw: String): String {
     val value = raw.trim()
     if (value.isEmpty()) throw IllegalArgumentException("Enter the server URL")
@@ -1535,9 +1567,12 @@ class KumaRepository(private val context: Context) {
         cloudflaredError.value = ""
         cloudflaredMessage.value = ""
         socket.emit("cloudflared_start", token)
-        val started = withTimeoutOrNull(15_000) { cloudflaredRunning.first { it } }
-        if (started != true) {
-            throw KumaException(
+        when (awaitCloudflaredStart(cloudflaredRunning, cloudflaredError)) {
+            CloudflaredStartOutcome.Started -> Unit
+            CloudflaredStartOutcome.Failed -> throw KumaException(
+                cloudflaredError.value.ifBlank { "Cloudflare Tunnel failed to start." },
+            )
+            CloudflaredStartOutcome.TimedOut -> throw KumaException(
                 cloudflaredError.value.ifBlank {
                     cloudflaredMessage.value.ifBlank {
                         "Cloudflare Tunnel did not start. Check the server logs."
@@ -1550,6 +1585,7 @@ class KumaRepository(private val context: Context) {
     suspend fun stopCloudflared(password: String) {
         // A successful stop never acknowledges the request; it only flips
         // cloudflared_running to false. Errors are returned through the ack.
+        val wasRunning = cloudflaredRunning.value
         coroutineScope {
             val requestJob = async {
                 try {
@@ -1572,9 +1608,17 @@ class KumaRepository(private val context: Context) {
             }
             try {
                 val completed = withTimeoutOrNull(20_000) {
-                    select<Unit> {
-                        requestJob.onAwait { result -> result.getOrThrow() }
-                        stateJob.onAwait { Unit }
+                    if (wasRunning) {
+                        select<Unit> {
+                            requestJob.onAwait { result -> result.getOrThrow() }
+                            stateJob.onAwait { Unit }
+                        }
+                    } else {
+                        // The tunnel was already stopped. The server only sends
+                        // an ack on error, so wait briefly for a password/state
+                        // validation error before treating it as stopped.
+                        withTimeoutOrNull(2_000) { requestJob.await().getOrThrow() }
+                        Unit
                     }
                 }
                 if (completed == null) {

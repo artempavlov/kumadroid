@@ -677,6 +677,7 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                databaseSize = null
                 sizeError = e.message ?: "Could not read database size"
             }
         }

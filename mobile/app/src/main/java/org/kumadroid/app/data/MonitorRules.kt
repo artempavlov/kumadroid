@@ -113,9 +113,24 @@ internal fun validateMonitorInput(json: JSONObject): String? {
         }
     }
     if (type == "mqtt" && json.str("mqttWebsocketPath").isNotBlank()) {
-        if (!Regex("^/[A-Za-z0-9-_&()*+]*$").matches(json.str("mqttWebsocketPath"))) {
+        if (!Regex("^/[A-Za-z0-9_&()*+-]*$").matches(json.str("mqttWebsocketPath"))) {
             return "MQTT WebSocket path must start with / and contain only URL-safe characters."
         }
+    }
+    if (type == "sftp") {
+        if (json.str("sshUsername").isBlank()) return "SFTP username is required."
+        if (json.str("sshAuthMethod", "password") == "privateKey") {
+            if (json.str("sshPrivateKey").isBlank()) return "SSH private key is required."
+        } else if (json.str("sshPassword").isBlank()) {
+            return "SFTP password is required."
+        }
+    }
+    if (type == "gamedig" && json.str("game").isBlank()) {
+        return "Game is required."
+    }
+    if (type == "grpc-keyword") {
+        if (json.str("grpcServiceName").isBlank()) return "gRPC service name is required."
+        if (json.str("grpcMethod").isBlank()) return "gRPC method is required."
     }
     if (type == "globalping" && json.str("location").contains(',')) {
         return "Use a single Globalping location."
@@ -157,6 +172,9 @@ internal fun validateMonitorInput(json: JSONObject): String? {
     }
     return null
 }
+
+internal fun isMqttWebsocketHostname(hostname: String): Boolean =
+    Regex("^wss?://.+", RegexOption.IGNORE_CASE).matches(hostname.trim())
 
 private fun acceptedSchemes(type: String): Set<String>? = when (type) {
     "http", "keyword", "json-query" -> setOf("http", "https")

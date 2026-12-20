@@ -100,7 +100,7 @@ fun SettingsScreen(
                                     when (status) {
                                         ConnectionStatus.Connected -> "Connected"
                                         ConnectionStatus.Connecting -> "Connecting…"
-                                        ConnectionStatus.Error -> "Reconnecting…"
+                                        ConnectionStatus.Error -> "Connection error"
                                         ConnectionStatus.LoggedOut -> "Signed out"
                                         ConnectionStatus.Idle -> "Not connected"
                                     }

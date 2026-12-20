@@ -13,6 +13,7 @@ import org.kumadroid.app.data.isFqdn
 import org.kumadroid.app.data.num
 import org.kumadroid.app.data.str
 import org.kumadroid.app.data.isIpLiteral
+import org.kumadroid.app.data.isMqttWebsocketHostname
 import org.kumadroid.app.data.switchMonitorType
 import org.kumadroid.app.data.validateMonitorInput
 
@@ -183,6 +184,48 @@ class MonitorRulesTest {
         assertNull(validateMonitorInput(dns))
         dns.put("hostname", "bad..example.com")
         assertEquals("Invalid DNS hostname.", validateMonitorInput(dns))
+    }
+
+    @Test
+    fun `sftp gamedig and grpc require the same fields as the web editor`() {
+        val sftp = JSONObject().put("type", "sftp").put("sshAuthMethod", "password")
+        assertEquals("SFTP username is required.", validateMonitorInput(sftp))
+        sftp.put("sshUsername", "monitor")
+        assertEquals("SFTP password is required.", validateMonitorInput(sftp))
+        sftp.put("sshPassword", "secret")
+        assertNull(validateMonitorInput(sftp))
+        sftp.put("sshAuthMethod", "privateKey").put("sshPrivateKey", "")
+        assertEquals("SSH private key is required.", validateMonitorInput(sftp))
+        sftp.put("sshPrivateKey", "-----BEGIN KEY-----")
+        assertNull(validateMonitorInput(sftp))
+
+        val gamedig = JSONObject().put("type", "gamedig").put("game", "")
+        assertEquals("Game is required.", validateMonitorInput(gamedig))
+        gamedig.put("game", "minecraft")
+        assertNull(validateMonitorInput(gamedig))
+
+        val grpc = JSONObject().put("type", "grpc-keyword").put("grpcServiceName", "").put("grpcMethod", "")
+        assertEquals("gRPC service name is required.", validateMonitorInput(grpc))
+        grpc.put("grpcServiceName", "example.Service")
+        assertEquals("gRPC method is required.", validateMonitorInput(grpc))
+        grpc.put("grpcMethod", "Check")
+        assertNull(validateMonitorInput(grpc))
+    }
+
+    @Test
+    fun `mqtt websocket path allows hyphens but rejects reserved url characters`() {
+        val mqtt = JSONObject().put("type", "mqtt").put("hostname", "wss://broker.example.com/mqtt")
+        assertNull(validateMonitorInput(JSONObject(mqtt.toString()).put("mqttWebsocketPath", "/a-b")))
+        assertNull(validateMonitorInput(JSONObject(mqtt.toString()).put("mqttWebsocketPath", "/ws_1&(x)+*")))
+        for (bad in listOf("/a:b", "/a?b", "/a[b", "/a]b", "/a b")) {
+            assertEquals(
+                "MQTT WebSocket path must start with / and contain only URL-safe characters.",
+                validateMonitorInput(JSONObject(mqtt.toString()).put("mqttWebsocketPath", bad)),
+            )
+        }
+        assertTrue(isMqttWebsocketHostname("ws://broker:8083"))
+        assertTrue(isMqttWebsocketHostname("WSS://broker/mqtt"))
+        assertFalse(isMqttWebsocketHostname("mqtt://broker:1883"))
     }
 
     @Test

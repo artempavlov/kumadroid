@@ -336,6 +336,7 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
     val notifications by repository.notifications.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
+    var deletingBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var testingId by remember { mutableStateOf<Long?>(null) }
     var testResults by remember { mutableStateOf<Map<Long, Pair<Boolean, String>>>(emptyMap()) }
@@ -443,17 +444,22 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
             "Monitors using “${notification.str("name", "this provider")}” stop sending alerts to it.",
             "Delete",
             destructive = true,
-            onDismiss = { deleting = null },
+            onDismiss = { if (!deletingBusy) deleting = null },
         ) {
-            scope.launch {
-                try {
-                    repository.deleteNotification(notification.long("id"))
-                    deleting = null
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    error = e.message ?: "Could not delete notification"
-                    deleting = null
+            if (!deletingBusy) {
+                deletingBusy = true
+                error = ""
+                deleting = null
+                scope.launch {
+                    try {
+                        repository.deleteNotification(notification.long("id"))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not delete notification"
+                    } finally {
+                        deletingBusy = false
+                    }
                 }
             }
         }
@@ -627,6 +633,7 @@ private fun NotificationEditor(
         config = parsed
         rawMode = false
         error = ""
+        testResult = ""
     }
 
     fun editRawJson() {
@@ -641,6 +648,7 @@ private fun NotificationEditor(
         rawText = snapshot.toString(2)
         rawMode = true
         error = ""
+        testResult = ""
     }
 
     fun save() {
@@ -717,7 +725,7 @@ private fun NotificationEditor(
         ) {
             item {
                 FormSection("Provider") {
-                    Field("Name", name, { name = it })
+                    Field("Name", name, { name = it; testResult = "" })
                     SearchablePickerField(
                         "Type",
                         type,
@@ -754,11 +762,11 @@ private fun NotificationEditor(
                     SwitchRow(
                         "Active",
                         active,
-                        { active = it },
+                        { active = it; testResult = "" },
                         subtitle = "Disabled providers keep their settings but do not send alerts.",
                     )
-                    SwitchRow("Default for new monitors", isDefault, { isDefault = it })
-                    SwitchRow("Apply to existing monitors", applyExisting, { applyExisting = it })
+                    SwitchRow("Default for new monitors", isDefault, { isDefault = it; testResult = "" })
+                    SwitchRow("Apply to existing monitors", applyExisting, { applyExisting = it; testResult = "" })
                 }
             }
             if (fields.isNotEmpty() && !rawMode) {

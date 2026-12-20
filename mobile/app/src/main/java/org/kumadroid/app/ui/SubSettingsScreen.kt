@@ -57,6 +57,7 @@ import org.kumadroid.app.data.long
 import org.kumadroid.app.data.str
 import org.kumadroid.app.data.stringList
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 
@@ -78,8 +79,19 @@ internal fun parseApiKeyExpiry(value: String): LocalDateTime? {
 internal fun isValidApiKeyExpiry(value: String): Boolean =
     value.isBlank() || parseApiKeyExpiry(value) != null
 
-internal fun formatApiKeyExpiryForServer(value: String): String? =
-    parseApiKeyExpiry(value)?.format(API_KEY_EXPIRY_SERVER)
+internal fun formatApiKeyExpiryForServer(
+    value: String,
+    serverZone: ZoneId? = null,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
+): String? {
+    val parsed = parseApiKeyExpiry(value) ?: return null
+    val converted = if (serverZone == null) {
+        parsed
+    } else {
+        parsed.atZone(deviceZone).withZoneSameInstant(serverZone).toLocalDateTime()
+    }
+    return converted.format(API_KEY_EXPIRY_SERVER)
+}
 
 object SubSettingsScreen {
     enum class Kind { ApiKeys, DockerHosts, Proxies, RemoteBrowsers, General, Security, Data, About }
@@ -102,6 +114,11 @@ object SubSettingsScreen {
 @Composable
 private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
     val keys by repository.apiKeys.collectAsStateWithLifecycle()
+    val serverInfo by repository.serverInfo.collectAsStateWithLifecycle()
+    val serverTimezone = serverInfo.timezone.takeIf { it.isNotBlank() }
+    val serverZone = remember(serverTimezone) {
+        serverTimezone?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+    }
     val scope = rememberCoroutineScope()
     var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<JSONObject?>(null) }
@@ -201,6 +218,8 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                         { expires = it; dialogError = "" },
                         supporting = if (!expiresValid) {
                             "Use YYYY-MM-DD HH:mm (for example 2027-12-31 18:00) or leave empty."
+                        } else if (serverTimezone != null) {
+                            "Optional. Enter time in your device time zone; it is converted to server time ($serverTimezone). Empty means no expiry."
                         } else {
                             "Optional. Format YYYY-MM-DD HH:mm; empty means no expiry."
                         },
@@ -223,7 +242,7 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 try {
                                     clearKey = repository.addApiKey(
                                         name.trim(),
-                                        formatApiKeyExpiryForServer(trimmedExpires).orEmpty(),
+                                        formatApiKeyExpiryForServer(trimmedExpires, serverZone).orEmpty(),
                                     )
                                     adding = false
                                 } catch (e: kotlinx.coroutines.CancellationException) {

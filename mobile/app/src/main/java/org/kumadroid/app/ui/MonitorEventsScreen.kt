@@ -41,6 +41,26 @@ import kotlinx.coroutines.launch
 import org.kumadroid.app.data.Beat
 import org.kumadroid.app.data.KumaRepository
 
+internal fun mergeMonitorEventsForDisplay(
+    history: List<Beat>,
+    live: List<Beat>,
+    important: Boolean,
+    periodHours: Int,
+    nowMillis: Long = System.currentTimeMillis(),
+): List<Beat> {
+    val source = if (important) {
+        history + live
+    } else {
+        mergeMonitorBeatsForPeriod(history, live, periodHours, nowMillis)
+    }
+    return source
+        .distinctBy {
+            "${it.monitorId}|${it.time}|${it.status}|${it.msg}|${it.ping}|" +
+                "${it.important}|${it.retries}|${it.duration}|${it.response}|${it.downCount}"
+        }
+        .sortedByDescending { it.timeMillis }
+}
+
 @Composable
 fun MonitorEventsScreen(
     repository: KumaRepository,
@@ -59,14 +79,9 @@ fun MonitorEventsScreen(
     var period by rememberSaveable { mutableIntStateOf(24) }
     var offset by remember { mutableIntStateOf(0) }
     var hasMore by remember { mutableStateOf(false) }
-    val displayedBeats = remember(beats, liveHeartbeats, liveImportant, important, monitorId) {
+    val displayedBeats = remember(beats, liveHeartbeats, liveImportant, important, monitorId, period) {
         val live = if (important) liveImportant[monitorId].orEmpty() else liveHeartbeats[monitorId].orEmpty()
-        (live + beats)
-            .distinctBy {
-                "${it.monitorId}|${it.time}|${it.status}|${it.msg}|${it.ping}|" +
-                    "${it.important}|${it.retries}|${it.duration}|${it.response}|${it.downCount}"
-            }
-            .sortedByDescending { it.timeMillis }
+        mergeMonitorEventsForDisplay(beats, live, important, period)
     }
 
     suspend fun load(reset: Boolean) {

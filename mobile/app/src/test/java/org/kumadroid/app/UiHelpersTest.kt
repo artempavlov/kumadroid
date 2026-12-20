@@ -32,9 +32,11 @@ import org.kumadroid.app.ui.isValidApiKeyExpiry
 import org.kumadroid.app.ui.isValidRemoteBrowserUrl
 import org.kumadroid.app.ui.maintenanceScheduleLines
 import org.kumadroid.app.ui.mergeMonitorBeatsForPeriod
+import org.kumadroid.app.ui.mergeMonitorEventsForDisplay
 import org.kumadroid.app.ui.normalizeNotificationNumbers
 import org.kumadroid.app.ui.overallStatusFromHeartbeats
 import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 
 class UiHelpersTest {
@@ -193,6 +195,22 @@ class UiHelpersTest {
         assertEquals("2027-12-31 18:30:00", formatApiKeyExpiryForServer("2027-12-31 18:30"))
         assertEquals("2027-12-31 18:30:15", formatApiKeyExpiryForServer(" 2027-12-31 18:30:15 "))
         assertNull(formatApiKeyExpiryForServer(""))
+        assertEquals(
+            "2028-01-01 00:30:00",
+            formatApiKeyExpiryForServer(
+                "2027-12-31 22:30",
+                serverZone = ZoneId.of("Asia/Yekaterinburg"),
+                deviceZone = ZoneId.of("Europe/Moscow"),
+            ),
+        )
+        assertEquals(
+            "2027-12-31 20:30:00",
+            formatApiKeyExpiryForServer(
+                "2027-12-31 22:30",
+                serverZone = ZoneId.of("Europe/Moscow"),
+                deviceZone = ZoneId.of("Asia/Yekaterinburg"),
+            ),
+        )
     }
 
     @Test
@@ -318,5 +336,36 @@ class UiHelpersTest {
             nowMillis = now,
         )
         assertEquals(listOf("server-history", "recent-live"), merged.map { it.msg })
+    }
+
+    @Test
+    fun `monitor events filter live beats by the selected period and sort newest first`() {
+        val now = 1_800_000_000_000L
+        fun beat(hoursAgo: Long, msg: String) = Beat(
+            JSONObject()
+                .put("monitorID", 7)
+                .put("time", Instant.ofEpochMilli(now - hoursAgo * 3_600_000L).toString())
+                .put("status", 1)
+                .put("msg", msg),
+        )
+        val history = beat(3, "history")
+        val live = listOf(beat(1, "recent-live"), beat(30, "stale-live"))
+        val displayed = mergeMonitorEventsForDisplay(
+            history = listOf(history),
+            live = live,
+            important = false,
+            periodHours = 24,
+            nowMillis = now,
+        )
+        assertEquals(listOf("recent-live", "history"), displayed.map { it.msg })
+
+        val important = mergeMonitorEventsForDisplay(
+            history = listOf(history),
+            live = live,
+            important = true,
+            periodHours = 24,
+            nowMillis = now,
+        )
+        assertEquals(listOf("recent-live", "history", "stale-live"), important.map { it.msg })
     }
 }

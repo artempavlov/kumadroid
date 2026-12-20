@@ -89,6 +89,10 @@ object MonitorCatalog {
         "snmp" -> 161
         "ntp" -> 123
         "sftp" -> 22
+        "smtp" -> 25
+        "mqtt" -> 1883
+        "sip-options" -> 5060
+        "steam" -> 27015
         "globalping" -> when (subtype?.lowercase()) {
             "ping" -> 80
             "dns" -> 53
