@@ -55,6 +55,10 @@ private data class NotificationField(
     val multiline: Boolean = false,
     val numeric: Boolean = false,
     val toggle: Boolean = false,
+    val choices: List<Pair<String, String>>? = null,
+    val required: Boolean = false,
+    val url: Boolean = false,
+    val defaultValue: Any? = null,
 )
 
 private val notificationTypes = listOf(
@@ -74,8 +78,8 @@ private val notificationTypes = listOf(
 
 private val notificationFields: Map<String, List<NotificationField>> = mapOf(
     "telegram" to listOf(
-        NotificationField("telegramBotToken", "Bot token", secret = true),
-        NotificationField("telegramChatID", "Chat ID"),
+        NotificationField("telegramBotToken", "Bot token", secret = true, required = true),
+        NotificationField("telegramChatID", "Chat ID", required = true),
         NotificationField("telegramMessageThreadID", "Message thread ID", numeric = true),
         NotificationField("telegramServerUrl", "Telegram server URL"),
         NotificationField("telegramUseTemplate", "Use message template", toggle = true),
@@ -85,7 +89,7 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("telegramTemplateParseMode", "Template parse mode"),
     ),
     "discord" to listOf(
-        NotificationField("discordWebhookUrl", "Webhook URL", secret = true),
+        NotificationField("discordWebhookUrl", "Webhook URL", secret = true, required = true, url = true),
         NotificationField("discordUsername", "Display name"),
         NotificationField("discordPrefixMessage", "Prefix message", multiline = true),
         NotificationField("discordChannelType", "Channel type"),
@@ -98,34 +102,34 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("discordSuppressNotifications", "Suppress notifications", toggle = true),
     ),
     "slack" to listOf(
-        NotificationField("slackwebhookURL", "Webhook URL", secret = true),
+        NotificationField("slackwebhookURL", "Webhook URL", secret = true, required = true, url = true),
         NotificationField("slackusername", "Username"),
         NotificationField("slackiconemo", "Icon emoji"),
         NotificationField("slackchannel", "Channel"),
         NotificationField("slackrichmessage", "Send rich messages", toggle = true),
-        NotificationField("slackIncludeGroupName", "Include group name", toggle = true),
+        NotificationField("slackIncludeGroupName", "Include group name", toggle = true, defaultValue = true),
         NotificationField("slackUseTemplate", "Use message template", toggle = true),
         NotificationField("slackchannelnotify", "Notify channel", toggle = true),
         NotificationField("slackTemplate", "Message template", multiline = true),
         NotificationField("slackbutton", "Legacy webhook URL (deprecated)", secret = true),
     ),
     "webhook" to listOf(
-        NotificationField("webhookURL", "Webhook URL", secret = true),
+        NotificationField("webhookURL", "Webhook URL", secret = true, required = true, url = true),
         NotificationField("httpMethod", "HTTP method"),
         NotificationField("webhookContentType", "Content type"),
         NotificationField("webhookCustomBody", "Custom body", multiline = true),
         NotificationField("webhookAdditionalHeaders", "Additional headers (JSON)", multiline = true),
     ),
     "smtp" to listOf(
-        NotificationField("smtpHost", "SMTP host"),
+        NotificationField("smtpHost", "SMTP host", required = true),
         NotificationField("smtpPort", "SMTP port", numeric = true),
         NotificationField("smtpSecure", "Secure (TLS)", toggle = true),
         NotificationField("smtpIgnoreTLSError", "Ignore TLS error", toggle = true),
         NotificationField("smtpIgnoreSTARTTLS", "Ignore STARTTLS", toggle = true),
         NotificationField("smtpUsername", "Username"),
         NotificationField("smtpPassword", "Password", secret = true),
-        NotificationField("smtpFrom", "From"),
-        NotificationField("smtpTo", "To"),
+        NotificationField("smtpFrom", "From", required = true),
+        NotificationField("smtpTo", "To", required = true),
         NotificationField("smtpCC", "CC"),
         NotificationField("smtpBCC", "BCC"),
         NotificationField("customSubject", "Custom subject"),
@@ -140,13 +144,13 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("smtpDkimskipFields", "DKIM skip fields"),
     ),
     "gotify" to listOf(
-        NotificationField("gotifyserverurl", "Server URL"),
-        NotificationField("gotifyapplicationToken", "Application token", secret = true),
+        NotificationField("gotifyserverurl", "Server URL", required = true, url = true),
+        NotificationField("gotifyapplicationToken", "Application token", secret = true, required = true),
         NotificationField("gotifyPriority", "Priority", numeric = true),
     ),
     "ntfy" to listOf(
-        NotificationField("ntfyserverurl", "Server URL"),
-        NotificationField("ntfytopic", "Topic"),
+        NotificationField("ntfyserverurl", "Server URL", required = true, url = true),
+        NotificationField("ntfytopic", "Topic", required = true),
         NotificationField("ntfyAuthenticationMethod", "Authentication method"),
         NotificationField("ntfyusername", "Username"),
         NotificationField("ntfypassword", "Password", secret = true),
@@ -160,8 +164,8 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("ntfyCustomMessage", "Custom message", multiline = true),
     ),
     "pushover" to listOf(
-        NotificationField("pushoveruserkey", "User key", secret = true),
-        NotificationField("pushoverapptoken", "Application token", secret = true),
+        NotificationField("pushoveruserkey", "User key", secret = true, required = true),
+        NotificationField("pushoverapptoken", "Application token", secret = true, required = true),
         NotificationField("pushoverdevice", "Device"),
         NotificationField("pushovertitle", "Title"),
         NotificationField("pushoverpriority", "Priority", numeric = true),
@@ -170,63 +174,77 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("pushoverttl", "TTL", numeric = true),
     ),
     "teams" to listOf(
-        NotificationField("webhookUrl", "Webhook URL", secret = true),
+        NotificationField("webhookUrl", "Webhook URL", secret = true, required = true, url = true),
         NotificationField("teamsEnableTags", "Enable tags", toggle = true),
     ),
     "mattermost" to listOf(
-        NotificationField("mattermostWebhookUrl", "Webhook URL", secret = true),
+        NotificationField("mattermostWebhookUrl", "Webhook URL", secret = true, required = true, url = true),
         NotificationField("mattermostchannel", "Channel"),
         NotificationField("mattermostusername", "Username"),
         NotificationField("mattermosticonemo", "Icon emoji"),
         NotificationField("mattermosticonurl", "Icon URL"),
     ),
     "GoogleChat" to listOf(
-        NotificationField("googleChatWebhookURL", "Webhook URL", secret = true),
+        NotificationField("googleChatWebhookURL", "Webhook URL", secret = true, required = true, url = true),
         NotificationField("googleChatMaxRetries", "Maximum retries", numeric = true),
         NotificationField("googleChatUseTemplate", "Use message template", toggle = true),
         NotificationField("googleChatTemplate", "Message template", multiline = true),
     ),
     "apprise" to listOf(
-        NotificationField("appriseURL", "Apprise URL", secret = true),
+        NotificationField("appriseURL", "Apprise URL", secret = true, required = true),
         NotificationField("title", "Title"),
     ),
     "signal" to listOf(
-        NotificationField("signalURL", "Signal API URL", secret = true),
-        NotificationField("signalNumber", "Sender number"),
-        NotificationField("signalRecipients", "Recipients"),
+        NotificationField("signalURL", "Signal API URL", secret = true, required = true, url = true),
+        NotificationField("signalNumber", "Sender number", required = true),
+        NotificationField("signalRecipients", "Recipients", required = true),
         NotificationField("signalUseTemplate", "Use message template", toggle = true),
         NotificationField("signalTemplate", "Message template", multiline = true),
     ),
     "twilio" to listOf(
-        NotificationField("twilioAccountSID", "Account SID", secret = true),
-        NotificationField("twilioAuthToken", "Auth token", secret = true),
+        NotificationField("twilioAccountSID", "Account SID", secret = true, required = true),
+        NotificationField("twilioAuthToken", "Auth token", secret = true, required = true),
         NotificationField("twilioApiKey", "API key", secret = true),
-        NotificationField("twilioFromNumber", "From number"),
-        NotificationField("twilioToNumber", "To number"),
+        NotificationField("twilioFromNumber", "From number", required = true),
+        NotificationField("twilioToNumber", "To number", required = true),
         NotificationField("twilioMessagingServiceSID", "Messaging service SID"),
     ),
     "matrix" to listOf(
-        NotificationField("homeserverUrl", "Homeserver URL"),
-        NotificationField("accessToken", "Access token", secret = true),
-        NotificationField("internalRoomId", "Room ID"),
+        NotificationField("homeserverUrl", "Homeserver URL", required = true, url = true),
+        NotificationField("accessToken", "Access token", secret = true, required = true),
+        NotificationField("internalRoomId", "Room ID", required = true),
         NotificationField("matrixUseTemplate", "Use message template", toggle = true),
         NotificationField("matrixTemplate", "Message template", multiline = true),
     ),
     "rocket.chat" to listOf(
-        NotificationField("rocketwebhookURL", "Webhook URL", secret = true),
+        NotificationField("rocketwebhookURL", "Webhook URL", secret = true, required = true, url = true),
         NotificationField("rocketchannel", "Channel"),
         NotificationField("rocketusername", "Username"),
         NotificationField("rocketiconemo", "Icon emoji"),
         NotificationField("rocketbutton", "Legacy webhook URL (deprecated)", secret = true),
     ),
     "PagerDuty" to listOf(
-        NotificationField("pagerdutyIntegrationKey", "Integration key", secret = true),
-        NotificationField("pagerdutyIntegrationUrl", "Integration URL"),
+        NotificationField("pagerdutyIntegrationKey", "Integration key", secret = true, required = true),
+        NotificationField(
+            "pagerdutyIntegrationUrl",
+            "Integration URL",
+            url = true,
+            defaultValue = "https://events.pagerduty.com/v2/enqueue",
+        ),
         NotificationField("pagerdutyPriority", "Priority"),
-        NotificationField("pagerdutyAutoResolve", "Auto resolve", toggle = true),
+        NotificationField(
+            "pagerdutyAutoResolve",
+            "Auto resolve",
+            choices = listOf(
+                "0" to "Do nothing",
+                "acknowledge" to "Acknowledge",
+                "resolve" to "Resolve",
+            ),
+            defaultValue = "0",
+        ),
     ),
     "Opsgenie" to listOf(
-        NotificationField("opsgenieApiKey", "API key", secret = true),
+        NotificationField("opsgenieApiKey", "API key", secret = true, required = true),
         NotificationField("opsgenieRegion", "Region"),
         NotificationField("opsgeniePriority", "Priority"),
     ),
@@ -325,6 +343,14 @@ private fun snapshotConfigFor(raw: JSONObject, fields: List<NotificationField>, 
     }
     notificationMetadataKeys.forEach { out.remove(it) }
     return out
+}
+
+private fun applyNotificationDefaults(type: String, config: JSONObject): JSONObject {
+    notificationFields[type].orEmpty().forEach { field ->
+        val default = field.defaultValue ?: return@forEach
+        if (!config.has(field.key) || config.isNull(field.key)) config.put(field.key, default)
+    }
+    return config
 }
 
 internal fun notificationTypeLabel(type: String): String {
@@ -508,9 +534,13 @@ private fun NotificationEditor(
 ) {
     val scope = rememberCoroutineScope()
     val initial = remember(notificationId) { JSONObject(source.toString()) }
-    val initialFields = notificationFields[initial.str("type", "telegram")].orEmpty()
+    val initialType = initial.str("type", "telegram")
+    val initialFields = notificationFields[initialType].orEmpty()
     val initialConfig = remember(notificationId) {
-        snapshotConfigFor(initial, initialFields, normalize = initialFields.isNotEmpty())
+        applyNotificationDefaults(
+            initialType,
+            snapshotConfigFor(initial, initialFields, normalize = initialFields.isNotEmpty()),
+        )
     }
     // Provider configs (which can contain credentials) must not be written
     // into saved instance state. The route stores only the notification ID,
@@ -518,17 +548,17 @@ private fun NotificationEditor(
     var config by remember(notificationId) {
         mutableStateOf(JSONObject(initialConfig.toString()))
     }
-    var type by rememberSaveable(notificationId) { mutableStateOf(initial.str("type", "telegram")) }
-    var name by rememberSaveable(notificationId) { mutableStateOf(initial.str("name")) }
-    var isDefault by rememberSaveable(notificationId) { mutableStateOf(initial.bool("isDefault")) }
-    var applyExisting by rememberSaveable(notificationId) { mutableStateOf(initial.bool("applyExisting")) }
-    var rawMode by rememberSaveable(notificationId) { mutableStateOf(notificationFields[initial.str("type")].isNullOrEmpty()) }
+    var type by remember(notificationId) { mutableStateOf(initialType) }
+    var name by remember(notificationId) { mutableStateOf(initial.str("name")) }
+    var isDefault by remember(notificationId) { mutableStateOf(initial.bool("isDefault")) }
+    var applyExisting by remember(notificationId) { mutableStateOf(initial.bool("applyExisting")) }
+    var rawMode by remember(notificationId) { mutableStateOf(notificationFields[initialType].isNullOrEmpty()) }
     var rawText by remember(notificationId) { mutableStateOf(initialConfig.toString(2)) }
-    var error by rememberSaveable(notificationId) { mutableStateOf("") }
+    var error by remember(notificationId) { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
-    var testResult by rememberSaveable(notificationId) { mutableStateOf("") }
-    var testOk by rememberSaveable(notificationId) { mutableStateOf(false) }
+    var testResult by remember(notificationId) { mutableStateOf("") }
+    var testOk by remember(notificationId) { mutableStateOf(false) }
     var showDiscard by remember { mutableStateOf(false) }
     val isNew = notificationId == null
     val fields = notificationFields[type].orEmpty()
@@ -564,6 +594,7 @@ private fun NotificationEditor(
                 }
             }
         }
+        applyNotificationDefaults(type, out)
         return out
     }
 
@@ -575,6 +606,7 @@ private fun NotificationEditor(
                 snapshotConfigFor(JSONObject(config.toString()), fields, normalize = true)
             }
             notificationMetadataKeys.forEach { parsed.remove(it) }
+            if (!rawMode) applyNotificationDefaults(type, parsed)
             parsed.toString()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -607,7 +639,22 @@ private fun NotificationEditor(
     }
 
     fun configOrError(): JSONObject? = try {
-        currentConfig()
+        val out = currentConfig()
+        if (!rawMode) {
+            for (field in fields) {
+                val value = out.str(field.key).trim()
+                if (field.required && value.isBlank()) {
+                    throw IllegalArgumentException("${field.label} is required.")
+                }
+                if (field.url && value.isNotBlank() &&
+                    !value.startsWith("http://", ignoreCase = true) &&
+                    !value.startsWith("https://", ignoreCase = true)
+                ) {
+                    throw IllegalArgumentException("${field.label} must be a valid http(s) URL.")
+                }
+            }
+        }
+        out
     } catch (e: IllegalArgumentException) {
         error = e.message ?: "Invalid notification configuration."
         null
@@ -625,6 +672,7 @@ private fun NotificationEditor(
             return
         }
         notificationMetadataKeys.forEach { parsed.remove(it) }
+        applyNotificationDefaults(type, parsed)
         config = parsed
         rawMode = false
         error = ""
@@ -639,6 +687,7 @@ private fun NotificationEditor(
             error = e.message ?: "Configuration is not valid."
             return
         }
+        notificationMetadataKeys.forEach { snapshot.remove(it) }
         rawText = snapshot.toString(2)
         rawMode = true
         error = ""
@@ -725,29 +774,34 @@ private fun NotificationEditor(
                         type,
                         notificationTypes.map { it to notificationTypeLabel(it) },
                         { newType ->
-                            val nextConfig = if (rawMode) {
-                                // Preserve edits typed in raw mode when switching provider types.
-                                val parsed = runCatching { JSONObject(rawText) }.getOrNull()
-                                if (parsed == null) {
-                                    error = "Configuration is not valid JSON. Fix it before changing provider type."
-                                    null
+                            if (newType != type) {
+                                val nextConfig = if (rawMode) {
+                                    // Preserve edits typed in raw mode when switching provider types.
+                                    val parsed = runCatching { JSONObject(rawText) }.getOrNull()
+                                    if (parsed == null) {
+                                        error = "Configuration is not valid JSON. Fix it before changing provider type."
+                                        null
+                                    } else {
+                                        parsed
+                                    }
                                 } else {
-                                    parsed
+                                    JSONObject(config.toString())
                                 }
-                            } else {
-                                JSONObject(config.toString())
-                            }
-                            if (nextConfig != null) {
-                                notificationMetadataKeys.forEach { nextConfig.remove(it) }
-                                val oldFieldKeys = notificationFields[type].orEmpty().map { it.key }.toSet()
-                                val newFieldKeys = notificationFields[newType].orEmpty().map { it.key }.toSet()
-                                (oldFieldKeys - newFieldKeys).forEach { nextConfig.remove(it) }
-                                type = newType
-                                config = nextConfig
-                                rawMode = notificationFields[newType].isNullOrEmpty()
-                                rawText = nextConfig.toString(2)
-                                testResult = ""
-                                error = ""
+                                if (nextConfig != null) {
+                                    notificationMetadataKeys.forEach { nextConfig.remove(it) }
+                                    val newFields = notificationFields[newType].orEmpty()
+                                    val switched = JSONObject()
+                                    newFields.forEach { field ->
+                                        if (nextConfig.has(field.key)) switched.put(field.key, nextConfig.get(field.key))
+                                    }
+                                    applyNotificationDefaults(newType, switched)
+                                    type = newType
+                                    config = switched
+                                    rawMode = newFields.isEmpty()
+                                    rawText = switched.toString(2)
+                                    testResult = ""
+                                    error = ""
+                                }
                             }
                         },
                         dialogTitle = "Notification provider",
@@ -764,8 +818,23 @@ private fun NotificationEditor(
                             val value = config.str(field.key)
                             if (field.toggle) {
                                 SwitchRow(field.label, config.bool(field.key), { setField(field.key, it) })
+                            } else if (field.choices != null) {
+                                PickerField(
+                                    field.label,
+                                    value,
+                                    field.choices,
+                                    { setField(field.key, it) },
+                                )
                             } else if (field.secret) {
-                                PasswordField(field.label, value, { setField(field.key, it) })
+                                PasswordField(
+                                    field.label,
+                                    value,
+                                    { setField(field.key, it) },
+                                    supporting = if (field.required) "Required" else null,
+                                    singleLine = !field.multiline,
+                                    minLines = if (field.multiline) 5 else 1,
+                                    maxLines = if (field.multiline) 12 else 1,
+                                )
                             } else {
                                 Field(
                                     field.label,

@@ -40,6 +40,9 @@ data class ServerProfile(
 
 internal enum class CloudflaredStartOutcome { Started, Failed, TimedOut }
 
+private const val MAX_IMAGE_RESPONSE_BYTES = 5 * 1024 * 1024
+private const val MAX_STATUS_PAGE_RESPONSE_BYTES = 8 * 1024 * 1024
+
 /**
  * Waits for cloudflared to report either a running state or an error emitted by
  * the server. The server's start request has no acknowledgement, so failures
@@ -173,18 +176,31 @@ private val NOTIFICATION_METADATA_KEYS = setOf(
 internal fun normalizeNotification(raw: JSONObject): JSONObject {
     val out = JSONObject(raw.toString())
     val config = raw.opt("config")
-    if (config is String && config.isNotBlank()) {
-        runCatching { JSONObject(config) }.getOrNull()?.let { parsed ->
-            val keys = parsed.keys()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                if (key !in NOTIFICATION_METADATA_KEYS) out.put(key, parsed.get(key))
-            }
-            out.remove("config")
+    var parsedType = ""
+    var parsedName = ""
+    val parsedConfig = when (config) {
+        is JSONObject -> config
+        is String -> if (config.isNotBlank()) runCatching { JSONObject(config) }.getOrNull() else null
+        else -> null
+    }
+    if (parsedConfig != null) {
+        parsedType = parsedConfig.str("type")
+        parsedName = parsedConfig.str("name")
+        val keys = parsedConfig.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key !in NOTIFICATION_METADATA_KEYS) out.put(key, parsedConfig.get(key))
         }
     }
+    out.remove("config")
     for (key in listOf("id", "user_id", "name", "type")) {
         if (raw.has(key) && !raw.isNull(key)) out.put(key, raw.get(key))
+    }
+    if (!raw.has("type") || raw.isNull("type") || out.str("type").isBlank()) {
+        if (parsedType.isNotBlank()) out.put("type", parsedType)
+    }
+    if (!raw.has("name") || raw.isNull("name") || out.str("name").isBlank()) {
+        if (parsedName.isNotBlank()) out.put("name", parsedName)
     }
     out.put("active", raw.bool("active", true))
     val isDefault = when {
@@ -923,7 +939,9 @@ class KumaRepository(private val context: Context) {
                 remoteBrowsers.value = (0 until array.length()).mapNotNull { array.optJSONObject(it) }
             }
             "refresh" -> {
-                scope.launch { runCatching { refreshAll() } }
+                // The server emits refresh immediately before disconnecting the
+                // socket. The normal reconnect/token-login path replays the full
+                // snapshot, so issuing a request here would race the close.
             }
         }
     }
@@ -947,6 +965,7 @@ class KumaRepository(private val context: Context) {
             } else {
                 saveTokenSecret(null)
                 saveUsernameSecret("")
+                clearServerState()
                 loggedIn.value = false
                 status.value = ConnectionStatus.LoggedOut
                 statusMessage.value = "Session expired. Please sign in."
@@ -1001,10 +1020,10 @@ class KumaRepository(private val context: Context) {
         reconnectAttempts = 0
         manualDisconnect = false
         // Keep the socket open when possible so signing back in works right
-        // away. If it dropped during logout, reconnect while loggedIn is still
-        // true; only then hand control back to the auth screens.
-        if (!socket.isConnected()) openSocket()
+        // away. If it dropped during logout, reconnect after leaving the
+        // authenticated UI so a late event cannot flash the old shell.
         loggedIn.value = false
+        if (!socket.isConnected()) openSocket()
     }
 
     suspend fun refreshAll() {
@@ -1020,6 +1039,7 @@ class KumaRepository(private val context: Context) {
                 val message = friendlyServerMessage(ack.opt("msg"), "Session expired. Please sign in.")
                 saveTokenSecret(null)
                 saveUsernameSecret("")
+                clearServerState()
                 loggedIn.value = false
                 needSetup.value = false
                 status.value = ConnectionStatus.LoggedOut
@@ -1353,13 +1373,31 @@ class KumaRepository(private val context: Context) {
         .followSslRedirects(false)
         .build()
 
+    private fun readLimitedBody(body: okhttp3.ResponseBody?, maxBytes: Int, label: String): ByteArray {
+        if (body == null) throw KumaException("Empty $label response")
+        if (body.contentLength() > maxBytes) throw KumaException("$label response is too large")
+        return body.byteStream().use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) throw KumaException("$label response is too large")
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+    }
+
     suspend fun fetchImage(path: String): ByteArray = withContext(Dispatchers.IO) {
         val url = resolveImageUrl(serverUrl, path)
         val request = Request.Builder().url(url).get().build()
         noRedirectClient().newCall(request).execute().use { response ->
             if (response.code in 300..399) throw KumaException("Image redirects are not allowed")
             if (!response.isSuccessful) throw KumaException("Image not available (${response.code})")
-            response.body?.bytes() ?: throw KumaException("Empty image response")
+            readLimitedBody(response.body, MAX_IMAGE_RESPONSE_BYTES, "Image")
         }
     }
 
@@ -1368,8 +1406,11 @@ class KumaRepository(private val context: Context) {
         val request = Request.Builder().url("$base/api/status-page/$slug").get().build()
         noRedirectClient().newCall(request).execute().use { response ->
             if (response.code in 300..399) throw KumaException("Status page redirects are not allowed")
-            val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw KumaException("Status page not found")
+            val body = String(
+                readLimitedBody(response.body, MAX_STATUS_PAGE_RESPONSE_BYTES, "Status page"),
+                Charsets.UTF_8,
+            )
             JSONObject(body)
         }
     }
@@ -1379,8 +1420,11 @@ class KumaRepository(private val context: Context) {
         val request = Request.Builder().url("$base/api/status-page/heartbeat/$slug").get().build()
         noRedirectClient().newCall(request).execute().use { response ->
             if (response.code in 300..399) throw KumaException("Status page redirects are not allowed")
-            val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw KumaException("Status page heartbeat data not found")
+            val body = String(
+                readLimitedBody(response.body, MAX_STATUS_PAGE_RESPONSE_BYTES, "Status page heartbeat data"),
+                Charsets.UTF_8,
+            )
             JSONObject(body)
         }
     }
@@ -1413,7 +1457,13 @@ class KumaRepository(private val context: Context) {
 
     suspend fun getMaintenance(id: Long): JSONObject? {
         val ack = socket.requestObject("getMaintenance", id)
-        ensureOk(ack)
+        if (!ack.bool("ok")) {
+            val message = ack.str("msg")
+            if (message.contains("toJSON", ignoreCase = true) && message.contains("null", ignoreCase = true)) {
+                return null
+            }
+            ensureOk(ack)
+        }
         return ack.optJSONObject("maintenance")
     }
 

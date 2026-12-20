@@ -195,6 +195,12 @@ private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar
     val stateHolder = rememberSaveableStateHolder()
     val status by repository.status.collectAsStateWithLifecycle()
     val current = navigator.current
+    var previousKeys by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(navigator.stack.toList()) {
+        val keys = navigator.stack.map { it.stateKey() }.toSet()
+        for (key in previousKeys - keys) stateHolder.removeState(key)
+        previousKeys = keys
+    }
     val showTabs = current in tabScreens
     val offline = status == ConnectionStatus.Error || status == ConnectionStatus.Connecting
 

@@ -28,6 +28,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -55,6 +56,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -87,6 +89,47 @@ internal fun overallStatusFromHeartbeats(statuses: List<Int>): Int {
         }
     }
     return if (hasUp) overall else STATUS_PAGE_ALL_DOWN
+}
+
+/**
+ * Decodes a `data:` URL. Base64 payloads use the standard decoder; other
+ * payloads are percent-decoded as UTF-8, which is how Uptime Kuma stores
+ * uploaded SVG logos (for example `data:image/svg+xml;charset=utf-8,%3Csvg...`).
+ */
+internal fun decodeDataUrlBytes(raw: String): ByteArray? {
+    if (!raw.startsWith("data:", ignoreCase = true)) return null
+    val comma = raw.indexOf(',')
+    if (comma < 0) return null
+    val metadata = raw.substring(5, comma)
+    val payload = raw.substring(comma + 1)
+    val isBase64 = metadata.split(';').drop(1).any { it.trim().equals("base64", ignoreCase = true) }
+    if (isBase64) {
+        return runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
+    }
+    val out = ByteArrayOutputStream()
+    var index = 0
+    fun hexDigit(ch: Char): Int = when (ch) {
+        in '0'..'9' -> ch - '0'
+        in 'a'..'f' -> ch - 'a' + 10
+        in 'A'..'F' -> ch - 'A' + 10
+        else -> -1
+    }
+    while (index < payload.length) {
+        if (payload[index] == '%' && index + 2 < payload.length) {
+            val high = hexDigit(payload[index + 1])
+            val low = hexDigit(payload[index + 2])
+            if (high >= 0 && low >= 0) {
+                out.write((high shl 4) or low)
+                index += 3
+                continue
+            }
+        }
+        val nextEscape = payload.indexOf('%', index + 1)
+        val end = if (nextEscape < 0) payload.length else nextEscape
+        out.write(payload.substring(index, end).toByteArray(Charsets.UTF_8))
+        index = end
+    }
+    return out.toByteArray()
 }
 
 internal data class CertificateExpiryStatus(val message: String, val good: Boolean)
@@ -222,15 +265,14 @@ fun PublicStatusPageScreen(
             logoSvgHtml = null
             if (!icon.isBlank()) {
                 try {
-                    val bytes = if (icon.startsWith("data:image")) {
-                        val comma = icon.indexOf(',')
-                        if (comma < 0) null else Base64.decode(icon.substring(comma + 1), Base64.DEFAULT)
+                    val bytes = if (icon.startsWith("data:image", ignoreCase = true)) {
+                        decodeDataUrlBytes(icon)
                     } else {
                         repository.fetchImage(icon)
                     }
                     if (bytes != null) {
                         if (icon.substringBefore('?').endsWith(".svg", ignoreCase = true) ||
-                            icon.startsWith("data:image/svg+xml") ||
+                            icon.startsWith("data:image/svg+xml", ignoreCase = true) ||
                             bytes.toString(Charsets.UTF_8).trimStart().startsWith("<svg")
                         ) {
                             val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -296,7 +338,15 @@ fun PublicStatusPageScreen(
 
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 28.dp)) {
             if (error.isNotBlank()) {
-                item { InfoBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down) }
+                item {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        InfoBanner(error, Modifier.fillMaxWidth(), KumaColors.Down)
+                        OutlinedButton(
+                            onClick = { scope.launch { load(true) } },
+                            modifier = Modifier.padding(top = 6.dp),
+                        ) { Text("Retry") }
+                    }
+                }
             }
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp)) {

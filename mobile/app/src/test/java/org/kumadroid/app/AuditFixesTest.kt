@@ -8,15 +8,20 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.kumadroid.app.data.Monitor
 import org.kumadroid.app.data.MonitorCatalog
 import org.kumadroid.app.data.formatKumaTimestamp
 import org.kumadroid.app.data.normalizeNotification
 import org.kumadroid.app.data.validateMonitorInput
 import org.kumadroid.app.data.validateStatusPageLogo
+import org.kumadroid.app.ui.aggregateGroupStatus
+import org.kumadroid.app.ui.decodeDataUrlBytes
 import org.kumadroid.app.ui.formatApiKeyExpiryForDisplay
 import org.kumadroid.app.ui.formatLikeTemplate
 import org.kumadroid.app.ui.formatMaintenanceTime
 import org.kumadroid.app.ui.formatWithZoneOffset
+import org.kumadroid.app.ui.isValidMaintenanceTimezone
+import org.kumadroid.app.ui.maintenanceZoneOrNull
 import org.kumadroid.app.ui.normalizeDate
 import org.kumadroid.app.ui.parseMaintenanceDate
 import org.kumadroid.app.ui.parseTime
@@ -101,6 +106,109 @@ class AuditFixesTest {
         )
         assertTrue(noActive.getBoolean("active"))
         assertFalse(noActive.has("config"))
+    }
+
+    @Test
+    fun `notification export keeps type and name from config when server row omits them`() {
+        // Uptime Kuma /api/notifications returns rows with id, name, active,
+        // user_id, isDefault and a JSON config string. Provider and name live
+        // inside config, while the row itself has no top-level type.
+        val config = JSONObject()
+            .put("name", "Ops Slack")
+            .put("type", "slack")
+            .put("active", true)
+            .put("slackWebhookURL", "https://hooks.slack.com/services/T/B/X")
+            .put("slackChannel", "#ops")
+            .put("slackIncludeGroupName", true)
+        val raw = JSONObject()
+            .put("id", 14)
+            .put("user_id", 1)
+            .put("name", "Ops Slack")
+            .put("active", true)
+            .put("isDefault", false)
+            .put("is_default", false)
+            .put("config", config.toString())
+
+        val normalized = normalizeNotification(raw)
+
+        assertEquals(14L, normalized.getLong("id"))
+        assertEquals("slack", normalized.getString("type"))
+        assertEquals("Ops Slack", normalized.getString("name"))
+        assertEquals("https://hooks.slack.com/services/T/B/X", normalized.getString("slackWebhookURL"))
+        assertTrue(normalized.getBoolean("slackIncludeGroupName"))
+        assertFalse(normalized.has("config"))
+        assertFalse(normalized.has("is_default"))
+
+        val configOnlyName = normalizeNotification(
+            JSONObject()
+                .put("id", 15)
+                .put("config", JSONObject().put("name", "Config Name").put("type", "ntfy").toString()),
+        )
+        assertEquals("ntfy", configOnlyName.getString("type"))
+        assertEquals("Config Name", configOnlyName.getString("name"))
+    }
+
+    @Test
+    fun `status page logo decoder supports percent encoded SVG data URLs`() {
+        val svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>"
+        val encoded = "data:image/svg+xml;charset=utf-8," +
+            java.net.URLEncoder.encode(svg, Charsets.UTF_8.name()).replace("+", "%20")
+        org.junit.Assert.assertArrayEquals(svg.toByteArray(Charsets.UTF_8), decodeDataUrlBytes(encoded))
+        org.junit.Assert.assertArrayEquals(
+            "hello world".toByteArray(Charsets.UTF_8),
+            decodeDataUrlBytes("data:image/svg+xml;charset=utf-8,hello%20world"),
+        )
+        assertNull(decodeDataUrlBytes("data:image/svg+xml;charset=utf-8"))
+        assertNull(decodeDataUrlBytes("https://example.com/logo.svg"))
+    }
+
+    @Test
+    fun `maintenance timezone accepts UTC and IANA ids only`() {
+        assertTrue(isValidMaintenanceTimezone("UTC"))
+        assertTrue(isValidMaintenanceTimezone("Europe/Moscow"))
+        assertTrue(isValidMaintenanceTimezone("America/New_York"))
+        assertFalse(isValidMaintenanceTimezone("GMT+3"))
+        assertFalse(isValidMaintenanceTimezone("UTC+03:00"))
+        assertFalse(isValidMaintenanceTimezone("+03:00"))
+        assertFalse(isValidMaintenanceTimezone(""))
+        assertEquals(ZoneId.of("UTC"), maintenanceZoneOrNull("UTC"))
+        assertEquals(ZoneId.of("Europe/Moscow"), maintenanceZoneOrNull(" Europe/Moscow "))
+        assertNull(maintenanceZoneOrNull("GMT+3"))
+        assertNull(maintenanceZoneOrNull("UTC+03:00"))
+    }
+
+    @Test
+    fun `group detail aggregates child status instead of staying pending`() {
+        fun monitor(id: Long, parent: Long?, active: Boolean, extra: JSONObject.() -> Unit = {}) = Monitor(
+            id,
+            JSONObject()
+                .put("id", id)
+                .put("type", "http")
+                .put("parent", parent ?: JSONObject.NULL)
+                .put("active", active)
+                .apply(extra),
+        )
+        val group = monitor(1, null, true) { put("type", "group") }
+        val child = monitor(2, 1, true)
+        val beats = mapOf(2L to listOf(org.kumadroid.app.data.Beat(JSONObject().put("monitorID", 2).put("status", 1))))
+        assertEquals(
+            org.kumadroid.app.data.KumaStatus.UP,
+            aggregateGroupStatus(group, listOf(group, child), beats),
+        )
+        val downBeats = mapOf(2L to listOf(org.kumadroid.app.data.Beat(JSONObject().put("monitorID", 2).put("status", 0))))
+        assertEquals(
+            org.kumadroid.app.data.KumaStatus.DOWN,
+            aggregateGroupStatus(group, listOf(group, child), downBeats),
+        )
+        assertEquals(
+            org.kumadroid.app.data.KumaStatus.PENDING,
+            aggregateGroupStatus(group, listOf(group, child), emptyMap()),
+        )
+        val pausedGroup = monitor(1, null, false) { put("type", "group") }
+        assertEquals(
+            -1,
+            aggregateGroupStatus(pausedGroup, listOf(pausedGroup, child), beats),
+        )
     }
 
     @Test

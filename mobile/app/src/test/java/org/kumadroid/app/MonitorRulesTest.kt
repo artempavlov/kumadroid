@@ -266,4 +266,155 @@ class MonitorRulesTest {
         assertFalse(isFqdn("bad label.example", false))
         assertNotNull(MonitorCatalog.defaultPort("globalping", "dns"))
     }
+
+    @Test
+    fun `url validation matches WHATWG hosts and port bounds`() {
+        val http = JSONObject().put("type", "http").put("url", "https://status_check.example.com/path")
+        assertNull(validateMonitorInput(http))
+        http.put("url", "https://example.com:65535/path")
+        assertNull(validateMonitorInput(http))
+        http.put("url", "https://example.com:65536/path")
+        assertEquals("Invalid URL.", validateMonitorInput(http))
+        http.put("url", "https://example.com:99999/path")
+        assertEquals("Invalid URL.", validateMonitorInput(http))
+        http.put("url", "https://example.com:abc/path")
+        assertEquals("Invalid URL.", validateMonitorInput(http))
+        http.put("url", "https://exa mple.com")
+        assertEquals("Invalid URL.", validateMonitorInput(http))
+        http.put("url", "https://user_name:pass@example.com:8443/ok")
+        assertNull(validateMonitorInput(http))
+    }
+
+    @Test
+    fun `type switch replaces incompatible accepted status codes and applies defaults`() {
+        val http = MonitorCatalog.defaultFor("http")
+            .put("interval", 15)
+            .put("timeout", 20)
+            .put("accepted_statuscodes", JSONArray().put("200").put("500"))
+        val ws = switchMonitorType(http, "websocket-upgrade")
+        assertEquals("1000", ws.getJSONArray("accepted_statuscodes").getString(0))
+        assertEquals(1, ws.getJSONArray("accepted_statuscodes").length())
+        assertEquals(MonitorCatalog.defaultInterval("websocket-upgrade"), ws.num("interval"))
+        assertEquals(MonitorCatalog.defaultTimeout("websocket-upgrade"), ws.num("timeout"))
+
+        val wsCodes = MonitorCatalog.defaultFor("websocket-upgrade")
+            .put("accepted_statuscodes", JSONArray().put("1000-1015"))
+        val backToHttp = switchMonitorType(wsCodes, "http")
+        assertEquals("200-299", backToHttp.getJSONArray("accepted_statuscodes").getString(0))
+
+        val toNtp = switchMonitorType(MonitorCatalog.defaultFor("http"), "ntp")
+        assertEquals(300, toNtp.num("interval"))
+        assertEquals(MonitorCatalog.defaultTimeout("ntp"), toNtp.num("timeout"))
+    }
+
+    @Test
+    fun `mongodb query must be valid json`() {
+        val mongo = MonitorCatalog.defaultFor("mongodb")
+        assertNull(validateMonitorInput(JSONObject(mongo.toString()).put("databaseQuery", "")))
+        assertNull(validateMonitorInput(JSONObject(mongo.toString()).put("databaseQuery", "{\"ping\":1}")))
+        assertEquals(
+            "Invalid JSON in database query.",
+            validateMonitorInput(JSONObject(mongo.toString()).put("databaseQuery", "{broken")),
+        )
+        assertEquals(
+            "Invalid JSON in database query.",
+            validateMonitorInput(JSONObject(mongo.toString()).put("databaseQuery", "{\"ping\":1} trailing")),
+        )
+    }
+
+    @Test
+    fun `globalping validates subtype protocol auth response check and dns options`() {
+        fun ping(extra: JSONObject.() -> Unit = {}) = MonitorCatalog.defaultFor("globalping")
+            .put("subtype", "ping")
+            .put("location", "Europe")
+            .put("hostname", "example.com")
+            .apply(extra)
+
+        assertNull(validateMonitorInput(ping { put("protocol", "TCP").put("port", 22) }))
+        assertEquals(
+            "Invalid Globalping protocol.",
+            validateMonitorInput(ping { put("protocol", "UDP") }),
+        )
+        assertEquals(
+            "Port must be between 0 and 65535.",
+            validateMonitorInput(ping { put("protocol", "TCP").put("port", 70000) }),
+        )
+        assertEquals(
+            "Ping count must be between 1 and 100.",
+            validateMonitorInput(ping { put("ping_count", 0) }),
+        )
+
+        val dns = MonitorCatalog.defaultFor("globalping")
+            .put("subtype", "dns")
+            .put("location", "Europe")
+            .put("hostname", "example.com")
+            .put("protocol", "UDP")
+            .put("dns_resolve_type", "A")
+        assertNull(validateMonitorInput(dns))
+        assertEquals(
+            "Invalid Globalping DNS record type.",
+            validateMonitorInput(JSONObject(dns.toString()).put("dns_resolve_type", "BOGUS")),
+        )
+        assertEquals(
+            "Invalid DNS record match regex.",
+            validateMonitorInput(JSONObject(dns.toString()).put("keyword", "([")),
+        )
+        assertNull(validateMonitorInput(JSONObject(dns.toString()).put("keyword", "^v=spf1")))
+
+        val http = MonitorCatalog.defaultFor("globalping")
+            .put("subtype", "http")
+            .put("location", "Europe")
+            .put("url", "https://example.com")
+            .put("protocol", "HTTP2")
+            .put("method", "HEAD")
+        assertNull(validateMonitorInput(http))
+        assertEquals(
+            "Globalping HTTP method must be HEAD, GET or OPTIONS.",
+            validateMonitorInput(JSONObject(http.toString()).put("method", "POST")),
+        )
+        assertEquals(
+            "Invalid Globalping authentication method.",
+            validateMonitorInput(JSONObject(http.toString()).put("authMethod", "digest")),
+        )
+        val basic = JSONObject(http.toString()).put("authMethod", "basic")
+        assertNull(validateMonitorInput(basic))
+        val oauth = JSONObject(http.toString()).put("authMethod", "oauth2-cc")
+        assertEquals("OAuth token URL is required.", validateMonitorInput(oauth))
+        oauth.put("oauth_token_url", "https://auth.example.com/token")
+            .put("oauth_client_id", "id")
+            .put("oauth_client_secret", "secret")
+        assertNull(validateMonitorInput(oauth))
+        assertEquals(
+            "Keyword is required.",
+            validateMonitorInput(JSONObject(http.toString()).put("responsecheck", "keyword")),
+        )
+        assertNull(
+            validateMonitorInput(
+                JSONObject(http.toString()).put("responsecheck", "keyword").put("keyword", "healthy"),
+            ),
+        )
+        assertEquals(
+            "Expected value is required.",
+            validateMonitorInput(JSONObject(http.toString()).put("responsecheck", "json-query")),
+        )
+        assertEquals(
+            "JSON query is required.",
+            validateMonitorInput(
+                JSONObject(http.toString())
+                    .put("responsecheck", "json-query")
+                    .put("jsonPath", "")
+                    .put("expectedValue", "ok"),
+            ),
+        )
+        val jsonQuery = JSONObject(http.toString())
+            .put("responsecheck", "json-query")
+            .put("jsonPath", "$.status")
+            .put("jsonPathOperator", "==")
+            .put("expectedValue", "ok")
+        assertNull(validateMonitorInput(jsonQuery))
+        assertEquals(
+            "Invalid JSON query operator.",
+            validateMonitorInput(JSONObject(jsonQuery.toString()).put("jsonPathOperator", "~=")),
+        )
+    }
 }

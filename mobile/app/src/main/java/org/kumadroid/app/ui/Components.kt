@@ -332,6 +332,9 @@ fun PasswordField(
     isError: Boolean = false,
     onDone: (() -> Unit)? = null,
     contentType: ContentType? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 8,
 ) {
     var visible by remember { mutableStateOf(false) }
     OutlinedTextField(
@@ -341,7 +344,9 @@ fun PasswordField(
         placeholder = placeholder?.let { { Text(it) } },
         supportingText = supporting?.let { { Text(it) } },
         isError = isError,
-        singleLine = true,
+        singleLine = singleLine,
+        minLines = if (singleLine) 1 else minLines,
+        maxLines = maxLines,
         enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
@@ -349,9 +354,9 @@ fun PasswordField(
         shape = RoundedCornerShape(12.dp),
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Password,
-            imeAction = if (onDone != null) ImeAction.Done else ImeAction.Default,
+            imeAction = if (singleLine && onDone != null) ImeAction.Done else ImeAction.Default,
         ),
-        keyboardActions = if (onDone != null) KeyboardActions(onDone = { onDone() }) else KeyboardActions.Default,
+        keyboardActions = if (singleLine && onDone != null) KeyboardActions(onDone = { onDone() }) else KeyboardActions.Default,
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
             TextButton(onClick = { visible = !visible }, enabled = enabled) {

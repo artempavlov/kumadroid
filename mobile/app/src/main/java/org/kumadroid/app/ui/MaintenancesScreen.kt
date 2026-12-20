@@ -38,7 +38,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.kumadroid.app.data.KumaRepository
 import org.kumadroid.app.data.KumaStatus
 import org.kumadroid.app.data.Maintenance
@@ -96,12 +98,24 @@ fun MaintenancesScreen(
                     if (actingId == null) {
                         actingId = maintenance.id
                         error = ""
+                        val targetActive = !maintenance.active
                         scope.launch {
                             try {
                                 if (maintenance.active) repository.pauseMaintenance(maintenance.id)
                                 else repository.resumeMaintenance(maintenance.id)
-                                // The server broadcasts maintenanceList after the
-                                // change; no extra full refresh is needed.
+                                // The server acknowledges before it broadcasts the
+                                // updated maintenanceList. Keep the row busy until
+                                // the new state arrives so a quick second tap cannot
+                                // race the previous pause/resume.
+                                val updated = withTimeoutOrNull(5_000) {
+                                    repository.maintenances.first { list ->
+                                        list.firstOrNull { it.id == maintenance.id }?.active == targetActive
+                                    }
+                                    true
+                                }
+                                if (updated != true) {
+                                    error = "Maintenance state did not update. Refresh and try again."
+                                }
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (e: Exception) {

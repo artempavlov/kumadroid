@@ -49,10 +49,13 @@ Android Keystore. It does not store your password.
 - Create manual, one-time, recurring, or cron-based maintenance windows. Set the time zone, select
   monitors and status pages, or copy an existing window. Existing date/time precision and offsets
   are preserved, and naive dates are interpreted in the window's effective timezone (the server
-  timezone for `SAME_AS_SERVER`).
+  timezone for `SAME_AS_SERVER`). Maintenance timezones accept UTC or IANA region IDs only, and
+  recurring daily start and end times must differ.
 - Preview public status pages, including monitor groups, page logo, tags, certificate expiry,
   last-heartbeat mode, footer and scheduled maintenance times. Edit their groups, theme, logo URL,
-  custom CSS, analytics, footer, and domain names.
+  custom CSS, analytics, footer, and domain names. The preview decodes base64 and percent-encoded
+  SVG data-URL logos and offers Retry after a load error. Group details aggregate child statuses
+  like the server, ignoring paused children.
 - Post, edit, resolve, pin, or delete incidents. Incident and monitor timestamps are converted from
   the server's UTC values to the device timezone.
 - Manage tags, Docker hosts, proxies, and remote browsers (WebSocket `ws://`/`wss://` endpoints).
@@ -73,8 +76,11 @@ Oracle, PostgreSQL, Radius, and Redis.
 The fields depend on the monitor type. They include authentication, TLS, proxies, accepted status
 codes, keywords, JSON paths, gRPC metadata, DNS records, database queries, SNMP, GameDig games, and
 notification bindings. Non-ping timeouts accept decimals and `0`; ping timeouts are rounded to whole
-seconds. Numeric limits, accepted status code ranges, Radius fields, and Globalping hostnames are
-validated against Uptime Kuma 2.5.5 before saving.
+seconds. Numeric limits, accepted status code ranges, Radius fields, MongoDB JSON queries and
+Globalping subtype, protocol, HTTP method, authentication, response check, DNS record and ping
+fields are validated against Uptime Kuma 2.5.5 before saving. Changing a monitor's type resets
+interval and timeout to the target type's defaults and converts or replaces accepted status codes
+when the target family differs. Group detail shows the aggregate status of its children.
 
 ## Known limitations
 
@@ -87,12 +93,19 @@ validated against Uptime Kuma 2.5.5 before saving.
   exposes no admin API for the hidden `custom_url`. Saving a status page rebuilds all monitor
   groups, so the app warns before saving when a page has send-URL-disabled monitors; a hidden
   custom URL cannot be recovered and is cleared if that save is confirmed.
-- Status page logos accept server-relative paths, absolute HTTPS URLs, or PNG data URLs. Image
-  and public status page downloads reject HTTP redirects.
+- Status page logos accept server-relative paths, absolute HTTPS URLs, or PNG data URLs. Uploaded
+  PNG data URLs are never placed in saved instance state; the editor reloads if a restored state
+  contains only an omission sentinel. The public preview also displays SVG data URLs stored by the
+  server. Image and public status page downloads reject HTTP redirects and are streaming-limited
+  to 5 MiB for images and 8 MiB for status page responses.
 - The notification editor exposes no Active switch because Uptime Kuma 2.5.5 ignores that field
-  and never persists `active` changes. Stale metadata (`active`, `isDefault`, `applyExisting`, IDs,
-  type/name) is stripped from provider config before saving; Discord message templates and the
-  deprecated Slack/Rocket.Chat legacy webhook fields are supported.
+  and never persists `active` changes. Provider and name are also recovered from notification JSON
+  exports that omit top-level `type`/`name`. Stale metadata (`active`, `isDefault`, `applyExisting`,
+  IDs, type/name) is stripped from provider config before saving; Discord message templates and the
+  deprecated Slack/Rocket.Chat legacy webhook fields are supported. Guided fields validate required
+  values and http(s) URLs, prefill PagerDuty's Events API URL and auto-resolve mode and Slack's
+  include-group-name default, and support multiline SMTP DKIM and other multiline secrets. Raw JSON
+  strips metadata, and switching providers does not carry fields from the previous provider.
 - Uptime Kuma 2.5.5 always stores proxies as active, so the app has no proxy Active switch.
   Proxy authentication requires both username and password.
 - API key expiry is converted from the device timezone to the server timezone and therefore
@@ -105,13 +118,16 @@ validated against Uptime Kuma 2.5.5 before saving.
   flagged on edit so they are not silently discarded.
 - Polling of non-important monitor event history is bounded by the server's period response;
   important events are paginated and the first page is requested when the monitor detail screen
-  opens, because Uptime Kuma 2.5.5 does not include them in the login burst.
+  opens, because Uptime Kuma 2.5.5 does not include them in the login burst. Loading more accounts
+  for live important events inserted ahead of the oldest fetched row so offset-based pages do not
+  repeat or skip entries.
 - The notification editor provides guided fields for common providers; other providers and
   remaining advanced fields stay editable as raw JSON.
 - When setting a new password, the app checks for at least six characters and two character
   classes (lowercase, uppercase, digits or symbols). The server makes the final decision.
 - Non-secret form state survives process recreation, while passwords, tokens, provider configs
-  with secrets, and raw browser WebSocket URLs are intentionally kept in memory only.
+  with secrets, and raw browser WebSocket URLs are intentionally kept in memory only. Saved
+  navigation state for popped routes is cleared as the stack changes.
 
 ## Requirements
 
@@ -158,9 +174,10 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-Replace `X.Y.Z` with the release version. The workflow uses the tag without its leading `v` as
-`versionName` and the workflow run number as `versionCode`. It attaches `kumadroid-<version>.apk`.
-When changing the app, also increment both defaults in `mobile/app/build.gradle.kts`.
+Replace `X.Y.Z` with the release version. Stable release tags must be exactly `vMAJOR.MINOR.PATCH`
+(no prerelease suffix); the workflow uses the tag without its leading `v` as `versionName` and the
+workflow run number as `versionCode`. It attaches `kumadroid-<version>.apk`. When changing the app,
+also increment both defaults in `mobile/app/build.gradle.kts`.
 
 ## Run
 

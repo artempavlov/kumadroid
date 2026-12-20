@@ -117,6 +117,50 @@ internal fun countDescendantMonitors(monitors: List<Monitor>, rootId: Long): Int
     return count
 }
 
+/**
+ * Mirrors Uptime Kuma's group check: paused children are ignored, any down
+ * leaf makes the group down, pending or missing heartbeats make it pending,
+ * and an empty group is pending.
+ */
+internal fun aggregateGroupStatus(
+    group: Monitor,
+    monitors: List<Monitor>,
+    beats: Map<Long, List<Beat>>,
+): Int {
+    if (!group.active) return -1
+    if (group.json.bool("maintenance")) return KumaStatus.MAINTENANCE
+    val childrenByParent = monitors.groupBy { it.parent }
+    val seen = mutableSetOf(group.id)
+    val queue = ArrayDeque<Long>()
+    queue.add(group.id)
+    val leaves = mutableListOf<Monitor>()
+    while (queue.isNotEmpty()) {
+        val current = queue.removeFirst()
+        childrenByParent[current].orEmpty().forEach { child ->
+            if (seen.add(child.id)) {
+                if (child.type == "group") queue.add(child.id) else leaves.add(child)
+            }
+        }
+    }
+    if (leaves.isEmpty()) return KumaStatus.PENDING
+    val activeLeaves = leaves.filter { it.active }
+    if (activeLeaves.isEmpty()) return KumaStatus.UP
+    var pending = false
+    var maintenance = false
+    for (child in activeLeaves) {
+        when (statusForMonitor(child, beats[child.id])) {
+            KumaStatus.DOWN -> return KumaStatus.DOWN
+            KumaStatus.PENDING -> pending = true
+            KumaStatus.MAINTENANCE -> maintenance = true
+        }
+    }
+    return when {
+        pending -> KumaStatus.PENDING
+        maintenance -> KumaStatus.MAINTENANCE
+        else -> KumaStatus.UP
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MonitorDetailScreen(
@@ -285,7 +329,11 @@ fun MonitorDetailScreen(
         live = liveBeats[monitorId].orEmpty(),
         historyHours = historyHours,
     )
-    val status = statusForMonitor(monitor, beats)
+    val status = if (monitor.type == "group") {
+        aggregateGroupStatus(monitor, monitors, liveBeats)
+    } else {
+        statusForMonitor(monitor, beats)
+    }
     val last = beats.lastOrNull()
     val uptime24 = uptime["${monitorId}_24"]
     val uptime30 = uptime["${monitorId}_720"]
@@ -751,7 +799,11 @@ fun MonitorDetailScreen(
                             )
                         }
                         children.forEach { child ->
-                            val childStatus = statusForMonitor(child, liveBeats[child.id])
+                            val childStatus = if (child.type == "group") {
+                                aggregateGroupStatus(child, monitors, liveBeats)
+                            } else {
+                                statusForMonitor(child, liveBeats[child.id])
+                            }
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,

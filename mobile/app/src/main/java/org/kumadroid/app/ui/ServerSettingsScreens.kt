@@ -70,8 +70,8 @@ private fun formatBytes(bytes: Long): String = when {
 fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val statusPages by repository.statusPages.collectAsStateWithLifecycle()
-    var settings by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
-    var loadedSettings by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
+    var settings by remember { mutableStateOf<JSONObject?>(null) }
+    var loadedSettings by remember { mutableStateOf<JSONObject?>(null) }
     var reloadKey by rememberSaveable { mutableStateOf(0) }
     var error by rememberSaveable { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
@@ -173,8 +173,8 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         }
         item {
             FormSection("Integrations") {
-                Field("Steam API key", s.str("steamAPIKey"), { update("steamAPIKey", it) })
-                Field("Globalping API token", s.str("globalpingApiToken"), { update("globalpingApiToken", it) })
+                PasswordField("Steam API key", s.str("steamAPIKey"), { update("steamAPIKey", it) })
+                PasswordField("Globalping API token", s.str("globalpingApiToken"), { update("globalpingApiToken", it) })
                 Field("Chrome executable", s.str("chromeExecutable"), { update("chromeExecutable", it) }, supporting = "Path used by real-browser monitors on the server.")
                 OutlinedButton(
                     enabled = !testingChrome,

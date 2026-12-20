@@ -41,6 +41,10 @@ import kotlinx.coroutines.launch
 import org.kumadroid.app.data.Beat
 import org.kumadroid.app.data.KumaRepository
 
+internal fun monitorEventIdentity(beat: Beat): String =
+    "${beat.monitorId}|${beat.time}|${beat.status}|${beat.msg}|${beat.ping}|" +
+        "${beat.important}|${beat.retries}|${beat.duration}|${beat.response}|${beat.downCount}"
+
 internal fun mergeMonitorEventsForDisplay(
     history: List<Beat>,
     live: List<Beat>,
@@ -54,10 +58,7 @@ internal fun mergeMonitorEventsForDisplay(
         mergeMonitorBeatsForPeriod(history, live, periodHours, nowMillis)
     }
     return source
-        .distinctBy {
-            "${it.monitorId}|${it.time}|${it.status}|${it.msg}|${it.ping}|" +
-                "${it.important}|${it.retries}|${it.duration}|${it.response}|${it.downCount}"
-        }
+        .distinctBy(::monitorEventIdentity)
         .sortedByDescending { it.timeMillis }
 }
 
@@ -77,7 +78,6 @@ fun MonitorEventsScreen(
     var error by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var period by rememberSaveable { mutableIntStateOf(24) }
-    var offset by remember { mutableIntStateOf(0) }
     var hasMore by remember { mutableStateOf(false) }
     val displayedBeats = remember(beats, liveHeartbeats, liveImportant, important, monitorId, period) {
         val live = if (important) liveImportant[monitorId].orEmpty() else liveHeartbeats[monitorId].orEmpty()
@@ -89,15 +89,30 @@ fun MonitorEventsScreen(
         if (reset) {
             beats = emptyList()
             hasMore = false
-            offset = 0
         }
         try {
             if (important) {
-                val next = repository.getImportantBeats(monitorId, if (reset) 0 else offset, 101)
+                // The server API is offset-based and sorts newest first. New
+                // important events arrive live while the user scrolls, shifting
+                // every offset. Account for rows that appeared above the oldest
+                // fetched page so "Load more" does not repeat or skip events.
+                val fetchedKeys = beats.mapTo(mutableSetOf(), ::monitorEventIdentity)
+                val oldestFetched = beats.minOfOrNull { it.timeMillis } ?: Long.MAX_VALUE
+                val insertedAbove = if (beats.isEmpty()) 0 else {
+                    repository.importantBeats.value[monitorId].orEmpty()
+                        .asSequence()
+                        .filter { it.timeMillis > oldestFetched }
+                        .map(::monitorEventIdentity)
+                        .filter { it !in fetchedKeys }
+                        .distinct()
+                        .count()
+                }
+                val requestOffset = if (reset) 0 else beats.size + insertedAbove
+                val next = repository.getImportantBeats(monitorId, requestOffset, 101)
                 val page = next.take(100)
-                beats = if (reset) page else (beats + page).distinctBy { it.json.toString() }
-                offset = if (reset) page.size else offset + page.size
-                hasMore = next.size > 100
+                val merged = if (reset) page else (beats + page).distinctBy(::monitorEventIdentity)
+                beats = merged
+                hasMore = next.size > 100 && page.isNotEmpty()
             } else {
                 beats = repository.getMonitorBeats(monitorId, period)
             }
@@ -109,7 +124,6 @@ fun MonitorEventsScreen(
             if (reset) {
                 beats = emptyList()
                 hasMore = false
-                offset = 0
             }
         } finally {
             loading = false
@@ -117,7 +131,6 @@ fun MonitorEventsScreen(
     }
 
     LaunchedEffect(monitorId, important, period) {
-        offset = 0
         load(true)
     }
 

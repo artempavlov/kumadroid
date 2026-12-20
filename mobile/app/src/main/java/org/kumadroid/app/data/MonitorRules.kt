@@ -3,7 +3,6 @@ package org.kumadroid.app.data
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import java.net.URI
 
 /**
  * Pure form rules shared by the monitor editor and JVM unit tests.
@@ -60,6 +59,10 @@ internal fun switchMonitorType(old: JSONObject, newType: String): JSONObject {
     for (key in sharedTypeKeys) {
         if (old.has(key)) next.put(key, old.get(key))
     }
+    if (oldType != newType) {
+        next.put("interval", MonitorCatalog.defaultInterval(newType))
+        next.put("timeout", MonitorCatalog.defaultTimeout(newType))
+    }
     if (oldType in urlMonitorTypes && newType in urlMonitorTypes) {
         for (key in urlFamilyKeys) {
             if (old.has(key)) next.put(key, old.get(key))
@@ -79,16 +82,17 @@ internal fun switchMonitorType(old: JSONObject, newType: String): JSONObject {
             )
         }
         val oldCodes = old.optJSONArray("accepted_statuscodes")?.stringList().orEmpty()
-        when {
-            newType == "websocket-upgrade" && oldCodes == listOf("200-299") ->
-                next.put("accepted_statuscodes", JSONArray().put("1000"))
-            newType != "websocket-upgrade" && oldCodes == listOf("1000") ->
-                next.put("accepted_statuscodes", JSONArray().put("200-299"))
-            oldCodes.isNotEmpty() -> {
-                val codes = JSONArray()
-                oldCodes.forEach { codes.put(it) }
-                next.put("accepted_statuscodes", codes)
-            }
+        val websocket = newType == "websocket-upgrade"
+        val convertedCodes = when {
+            websocket && oldCodes == listOf("200-299") -> listOf("1000")
+            !websocket && oldCodes == listOf("1000") -> listOf("200-299")
+            acceptedCodesValidForType(oldCodes, websocket) -> oldCodes
+            else -> emptyList()
+        }
+        if (convertedCodes.isNotEmpty()) {
+            val codes = JSONArray()
+            convertedCodes.forEach { codes.put(it) }
+            next.put("accepted_statuscodes", codes)
         }
     }
     if (newType == "push") next.put("pushToken", MonitorCatalog.newPushToken())
@@ -99,6 +103,19 @@ internal fun switchMonitorType(old: JSONObject, newType: String): JSONObject {
 
 private fun String.replacePrefix(prefix: String, replacement: String): String =
     if (startsWith(prefix, ignoreCase = true)) replacement + substring(prefix.length) else this
+
+private fun acceptedCodesValidForType(codes: List<String>, websocket: Boolean): Boolean {
+    if (codes.isEmpty()) return false
+    val range = if (websocket) 1000..4999 else 100..599
+    return codes.all { raw ->
+        val parts = raw.trim().split('-', limit = 3)
+        if (parts.size > 2) return@all false
+        val values = parts.map { it.toIntOrNull() ?: return@all false }
+        val low = values[0]
+        val high = values.getOrNull(1) ?: low
+        low in range && high in range && low <= high
+    }
+}
 
 internal fun validateMonitorInput(json: JSONObject): String? {
     val type = json.str("type")
@@ -151,8 +168,13 @@ internal fun validateMonitorInput(json: JSONObject): String? {
         if (json.str("radiusCalledStationId").isBlank()) return "Called station ID is required."
         if (json.str("radiusCallingStationId").isBlank()) return "Calling station ID is required."
     }
-    if (type == "globalping" && json.str("location").contains(',')) {
-        return "Use a single Globalping location."
+    if (type == "globalping") {
+        val location = json.str("location").trim()
+        if (location.isBlank()) return "Globalping location is required."
+        if (location.contains(',')) return "Use a single Globalping location."
+    }
+    if (type == "mongodb" && json.str("databaseQuery").isNotBlank() && !isValidJson(json.str("databaseQuery"))) {
+        return "Invalid JSON in database query."
     }
     val hostname = json.str("hostname").trim()
     val globalpingHostname = type == "globalping" && json.str("subtype", "ping") != "http"
@@ -173,17 +195,16 @@ internal fun validateMonitorInput(json: JSONObject): String? {
     }
     if (accepted != null) {
         val raw = if (type == "mqtt") hostname else json.str("url").trim()
-        val uri = try {
-            URI(raw)
-        } catch (_: Exception) {
-            null
-        }
-        if (uri == null || uri.scheme.isNullOrBlank() || uri.host.isNullOrBlank()) {
+        val parsed = parseUrl(raw)
+        if (parsed == null) {
             return "Invalid URL."
         }
-        if (accepted.isNotEmpty() && uri.scheme.lowercase() !in accepted) {
+        if (accepted.isNotEmpty() && parsed.first !in accepted) {
             return "Invalid URL scheme."
         }
+    }
+    if (type == "globalping") {
+        validateGlobalping(json)?.let { return it }
     }
     if (type == "snmp") {
         if (json.str("snmpVersion", "2c") == "3") {
@@ -193,6 +214,86 @@ internal fun validateMonitorInput(json: JSONObject): String? {
         }
     }
     validateMonitorNumbers(json)?.let { return it }
+    return null
+}
+
+private val globalpingDnsTypes = setOf(
+    "A", "AAAA", "ANY", "CNAME", "DNSKEY", "DS", "HTTPS", "MX",
+    "NS", "NSEC", "PTR", "RRSIG", "SOA", "SRV", "SVCB", "TXT",
+)
+
+private fun validateGlobalping(json: JSONObject): String? {
+    val subtype = json.str("subtype", "ping").trim().lowercase()
+    val protocol = json.str("protocol").trim().uppercase()
+    when (subtype) {
+        "ping" -> if (protocol.isNotBlank() && protocol !in setOf("ICMP", "TCP")) {
+            return "Invalid Globalping protocol."
+        }
+        "dns" -> if (protocol.isNotBlank() && protocol !in setOf("UDP", "TCP")) {
+            return "Invalid Globalping protocol."
+        }
+        "http" -> if (protocol.isNotBlank() && protocol != "HTTP2") {
+            return "Invalid Globalping protocol."
+        }
+        else -> return "Invalid Globalping subtype."
+    }
+    if (subtype == "dns" || (subtype == "ping" && protocol == "TCP")) {
+        val rawPort = json.str("port").trim()
+        if (rawPort.isNotEmpty()) {
+            val port = rawPort.toIntOrNull()
+            if (port == null || port !in 0..65535) {
+                return "Port must be between 0 and 65535."
+            }
+        }
+    }
+    if (subtype == "http") {
+        val method = json.str("method", "GET").trim().uppercase()
+        if (method !in setOf("HEAD", "GET", "OPTIONS")) {
+            return "Globalping HTTP method must be HEAD, GET or OPTIONS."
+        }
+        val auth = json.str("authMethod").trim()
+        if (auth !in setOf("", "basic", "bearer", "oauth2-cc")) {
+            return "Invalid Globalping authentication method."
+        }
+        if (auth == "oauth2-cc") {
+            val oauthMethod = json.str("oauth_auth_method", "client_secret_basic")
+            if (oauthMethod !in setOf("client_secret_basic", "client_secret_post")) {
+                return "Invalid OAuth token auth method."
+            }
+            if (json.str("oauth_token_url").isBlank()) return "OAuth token URL is required."
+            if (json.str("oauth_client_id").isBlank()) return "OAuth client ID is required."
+            if (json.str("oauth_client_secret").isBlank()) return "OAuth client secret is required."
+        }
+        val responseCheck = json.str("responsecheck").trim()
+        if (responseCheck !in setOf("", "keyword", "json-query")) {
+            return "Invalid Globalping response check."
+        }
+        if (responseCheck == "keyword" && json.str("keyword").isBlank()) {
+            return "Keyword is required."
+        }
+        if (responseCheck == "json-query") {
+            if (json.str("jsonPath").isBlank()) return "JSON query is required."
+            val operator = json.str("jsonPathOperator", "==")
+            if (operator !in setOf("==", "!=", ">", ">=", "<", "<=", "contains")) {
+                return "Invalid JSON query operator."
+            }
+            if (json.str("expectedValue").isBlank()) return "Expected value is required."
+        }
+    }
+    if (subtype == "dns") {
+        val recordType = json.str("dns_resolve_type", "A").trim().uppercase()
+        if (recordType !in globalpingDnsTypes) {
+            return "Invalid Globalping DNS record type."
+        }
+        val keyword = json.str("keyword")
+        if (keyword.isNotBlank()) {
+            try {
+                Regex(keyword)
+            } catch (_: Exception) {
+                return "Invalid DNS record match regex."
+            }
+        }
+    }
     return null
 }
 
@@ -248,6 +349,14 @@ internal fun validateMonitorNumbers(json: JSONObject): String? {
                 return "Timeout cannot be shorter than the per-request timeout."
             }
         }
+    } else if (type == "globalping" && json.str("subtype", "ping") == "ping") {
+        val count = number("ping_count")
+        if (count != null && count !in PING_COUNT_MIN.toDouble()..PING_COUNT_MAX.toDouble()) {
+            return "Ping count must be between $PING_COUNT_MIN and $PING_COUNT_MAX."
+        }
+        if (timeout != null && timeout < 0) {
+            return "Timeout cannot be negative."
+        }
     } else if (timeout != null && timeout < 0) {
         return "Timeout cannot be negative."
     }
@@ -288,6 +397,60 @@ internal fun validateMonitorNumbers(json: JSONObject): String? {
 
 internal fun isMqttWebsocketHostname(hostname: String): Boolean =
     Regex("^wss?://.+", RegexOption.IGNORE_CASE).matches(hostname.trim())
+
+/**
+ * WHATWG-style URL check matching the browser validation used by Uptime Kuma:
+ * host names may contain underscores, ports must fit 0..65535, and whitespace
+ * or control characters are rejected.
+ */
+private fun parseUrl(raw: String): Pair<String, String>? {
+    val value = raw.trim()
+    if (value.isEmpty() || value.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f }) return null
+    val separator = value.indexOf("://")
+    if (separator <= 0) return null
+    val scheme = value.substring(0, separator)
+    if (!Regex("^[A-Za-z][A-Za-z0-9+.-]*$").matches(scheme)) return null
+    val rest = value.substring(separator + 3)
+    if (rest.isEmpty()) return null
+    val authorityEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        .let { if (it < 0) rest.length else it }
+    val authority = rest.substring(0, authorityEnd)
+    if (authority.isEmpty()) return null
+    val hostPort = authority.substringAfterLast('@')
+    if (hostPort.isEmpty()) return null
+    val host: String
+    val port: String?
+    if (hostPort.startsWith("[")) {
+        val close = hostPort.indexOf(']')
+        if (close <= 1) return null
+        host = hostPort.substring(1, close)
+        val tail = hostPort.substring(close + 1)
+        port = when {
+            tail.isEmpty() -> null
+            tail.startsWith(":") -> tail.substring(1)
+            else -> return null
+        }
+        if (!Regex("^[0-9A-Fa-f:.]+$").matches(host)) return null
+    } else {
+        val colon = hostPort.lastIndexOf(':')
+        if (colon >= 0) {
+            if (hostPort.indexOf(':') != colon) return null
+            host = hostPort.substring(0, colon)
+            port = hostPort.substring(colon + 1)
+        } else {
+            host = hostPort
+            port = null
+        }
+        if (host.isEmpty()) return null
+        if (!Regex("^[\\p{L}\\p{N}._-]+$").matches(host)) return null
+    }
+    if (port != null && port.isNotEmpty()) {
+        if (!Regex("^\\d+$").matches(port)) return null
+        val number = port.toIntOrNull() ?: return null
+        if (number !in 0..65535) return null
+    }
+    return scheme.lowercase() to host
+}
 
 private fun acceptedSchemes(type: String): Set<String>? = when (type) {
     "http", "keyword", "json-query" -> setOf("http", "https")

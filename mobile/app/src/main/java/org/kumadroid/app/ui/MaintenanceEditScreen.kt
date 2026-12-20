@@ -191,6 +191,20 @@ internal fun parseMaintenanceDate(raw: String, zone: ZoneId?): Pair<OffsetDateTi
     return local.atZone(zone).toOffsetDateTime() to null
 }
 
+internal fun isValidMaintenanceTimezone(value: String): Boolean {
+    val trimmed = value.trim()
+    if (trimmed == "UTC") return true
+    if (trimmed.isEmpty() || trimmed == "SAME_AS_SERVER") return false
+    if (trimmed !in ZoneId.getAvailableZoneIds()) return false
+    return runCatching { ZoneId.of(trimmed) }.isSuccess
+}
+
+internal fun maintenanceZoneOrNull(value: String?): ZoneId? {
+    val trimmed = value?.trim().orEmpty()
+    if (!isValidMaintenanceTimezone(trimmed)) return null
+    return runCatching { ZoneId.of(trimmed) }.getOrNull()
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MaintenanceEditScreen(
@@ -230,6 +244,7 @@ fun MaintenanceEditScreen(
     var dateTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var timeTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var initialSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
+    var reloadKey by remember { mutableStateOf(0) }
     var showDiscard by remember { mutableStateOf(false) }
 
     fun stateKey(): String = listOf(
@@ -256,8 +271,7 @@ fun MaintenanceEditScreen(
     val timezoneText = timezone.trim().ifBlank { "SAME_AS_SERVER" }
     val pickerZone: ZoneId = run {
         val configured = if (timezoneText == "SAME_AS_SERVER") serverInfo?.timezone else timezoneText
-        configured?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { ZoneId.of(it) }.getOrNull() }
-            ?: ZoneId.systemDefault()
+        maintenanceZoneOrNull(configured) ?: ZoneId.systemDefault()
     }
     val unsupportedDays = daysOfMonth.filter { token ->
         token.toIntOrNull()?.let { it !in 1..31 } ?: (token !in setOf("lastDay1", "lastDay2", "lastDay3", "lastDay4"))
@@ -273,7 +287,7 @@ fun MaintenanceEditScreen(
         if (!saving) showDiscard = true
     }
 
-    LaunchedEffect(maintenanceId, cloneFromId) {
+    LaunchedEffect(maintenanceId, cloneFromId, reloadKey) {
         if (initialSnapshot != null) {
             loading = false
             return@LaunchedEffect
@@ -411,10 +425,9 @@ fun MaintenanceEditScreen(
         }
         val timezoneValue = timezone.trim().ifBlank { "SAME_AS_SERVER" }
         val effectiveZone: ZoneId? = if (timezoneValue == "SAME_AS_SERVER") {
-            serverInfo?.timezone?.trim()?.takeIf { it.isNotEmpty() }
-                ?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            maintenanceZoneOrNull(serverInfo?.timezone)
         } else {
-            runCatching { ZoneId.of(timezoneValue) }.getOrNull()
+            maintenanceZoneOrNull(timezoneValue)
         }
         if (timezoneValue != "SAME_AS_SERVER" && effectiveZone == null) {
             error = "Use a valid IANA timezone, UTC, or SAME_AS_SERVER"
@@ -452,6 +465,10 @@ fun MaintenanceEditScreen(
         }
         if (timeStart.isBlank() != timeEnd.isBlank()) {
             error = "Enter both start and end daily times, or leave both empty"
+            return
+        }
+        if (strategy.startsWith("recurring-") && startTime != null && endTime != null && startTime == endTime) {
+            error = "Start and end daily times must be different"
             return
         }
         when (strategy) {
@@ -496,6 +513,9 @@ fun MaintenanceEditScreen(
             error = "Use HH:mm for the daily time window"
             return
         }
+        val payload = build()
+        val monitorIdsSnapshot = selectedMonitors.toList()
+        val pageIdsSnapshot = if (allPages) statusPages.map { it.id } else selectedPages.toList()
         saving = true
         scope.launch {
             try {
@@ -504,16 +524,13 @@ fun MaintenanceEditScreen(
                 // instead of creating a second maintenance window.
                 val existingId = maintenanceId?.takeIf { it > 0 } ?: savedId
                 val id = if (existingId != null) {
-                    repository.editMaintenance(build().put("id", existingId))
+                    repository.editMaintenance(JSONObject(payload.toString()).put("id", existingId))
                     existingId
                 } else {
-                    repository.addMaintenance(build()).also { savedId = it }
+                    repository.addMaintenance(JSONObject(payload.toString())).also { savedId = it }
                 }
-                repository.setMaintenanceMonitors(id, selectedMonitors.toList())
-                repository.setMaintenanceStatusPages(
-                    id,
-                    if (allPages) statusPages.map { it.id } else selectedPages.toList(),
-                )
+                repository.setMaintenanceMonitors(id, monitorIdsSnapshot)
+                repository.setMaintenanceStatusPages(id, pageIdsSnapshot)
                 onBack()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -546,6 +563,7 @@ fun MaintenanceEditScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     InfoBanner(error.ifBlank { "Could not load maintenance." }, tone = KumaColors.Down)
                     Text("The maintenance window is not available. Go back and try again.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { reloadKey++ }) { Text("Retry") }
                 }
             }
         } else {
@@ -671,7 +689,7 @@ fun MaintenanceEditScreen(
                         if (strategy == "single") {
                             val effectiveUiZone = run {
                                 val configured = if (timezoneText == "SAME_AS_SERVER") serverInfo?.timezone else timezoneText
-                                configured?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+                                maintenanceZoneOrNull(configured)
                             }
                             val parsedStart = parseMaintenanceDate(dateStart, effectiveUiZone).first
                             val parsedEnd = parseMaintenanceDate(dateEnd, effectiveUiZone).first
@@ -713,7 +731,7 @@ fun MaintenanceEditScreen(
                                 checked = allPages,
                                 onCheckedChange = { enabled ->
                                     allPages = enabled
-                                    if (enabled) selectedPages = statusPages.map { it.id }.toSet()
+                                    selectedPages = if (enabled) statusPages.map { it.id }.toSet() else emptySet()
                                 },
                             )
                         }
@@ -765,8 +783,10 @@ fun MaintenanceEditScreen(
         val currentRaw = if (target == "start") dateStart else dateEnd
         val parsed = parseLiteralDateTime(currentRaw)
         val initialDate = parsed?.toLocalDate() ?: LocalDate.now(pickerZone)
+        val pickerDate = initialDate.withYear(initialDate.year.coerceIn(1900, 9999))
         val pickerState = rememberDatePickerState(
-            initialSelectedDateMillis = initialDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            initialSelectedDateMillis = pickerDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            yearRange = 1900..9999,
         )
         DatePickerDialog(
             onDismissRequest = { dateTarget = null },

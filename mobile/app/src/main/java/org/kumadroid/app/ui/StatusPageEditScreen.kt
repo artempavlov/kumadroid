@@ -138,6 +138,32 @@ private val PageGroupListSaver = Saver<List<PageGroup>, String>(
     },
 )
 
+private const val OMITTED_DATA_URL = "__omitted_data_url__"
+
+private val LogoStateSaver = Saver<String, String>(
+    save = { value ->
+        if (value.startsWith("data:", ignoreCase = true)) OMITTED_DATA_URL else value
+    },
+    restore = { it },
+)
+
+private val LoadedStatusPageConfigSaver = Saver<JSONObject?, String>(
+    save = { config ->
+        if (config == null) "" else {
+            val copy = JSONObject(config.toString())
+            listOf("icon", "logo").forEach { key ->
+                if (copy.has(key) && !copy.isNull(key) &&
+                    copy.str(key).startsWith("data:", ignoreCase = true)
+                ) {
+                    copy.put(key, OMITTED_DATA_URL)
+                }
+            }
+            copy.toString()
+        }
+    },
+    restore = { raw -> if (raw.isBlank()) null else runCatching { JSONObject(raw) }.getOrNull() },
+)
+
 private val IntPairNullableSaver = Saver<Pair<Int, Int>?, String>(
     save = { it?.let { pair -> "${pair.first},${pair.second}" }.orEmpty() },
     restore = { raw ->
@@ -169,7 +195,7 @@ fun StatusPageEditScreen(
     var title by rememberSaveable { mutableStateOf("") }
     var slugValue by rememberSaveable(slug) { mutableStateOf(slug) }
     var description by rememberSaveable { mutableStateOf("") }
-    var logo by rememberSaveable { mutableStateOf("") }
+    var logo by rememberSaveable(stateSaver = LogoStateSaver) { mutableStateOf("") }
     var theme by rememberSaveable { mutableStateOf("auto") }
     var autoRefresh by rememberSaveable { mutableStateOf("300") }
     var showTags by rememberSaveable { mutableStateOf(false) }
@@ -194,31 +220,45 @@ fun StatusPageEditScreen(
     var pendingDeleteGroup by rememberSaveable { mutableStateOf<Int?>(null) }
     var initialSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var showDiscard by remember { mutableStateOf(false) }
-    var loadedConfig by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
-    var loadedIcon by rememberSaveable { mutableStateOf("") }
+    var loadedConfig by rememberSaveable(stateSaver = LoadedStatusPageConfigSaver) { mutableStateOf<JSONObject?>(null) }
+    var loadedIcon by rememberSaveable(stateSaver = LogoStateSaver) { mutableStateOf("") }
     var logoDirty by rememberSaveable { mutableStateOf(false) }
     var showHiddenUrlConfirm by rememberSaveable { mutableStateOf(false) }
 
-    fun stateKey(): String = listOf(
-        title,
-        slugValue,
-        description,
-        logo,
-        theme,
-        autoRefresh,
-        showTags.toString(),
-        showPoweredBy.toString(),
-        showOnlyLastHeartbeat.toString(),
-        showCertificateExpiry.toString(),
-        footerText,
-        customCss,
-        rssTitle,
-        analyticsType,
-        analyticsId,
-        analyticsScriptUrl,
-        domains,
-        groups,
-    ).joinToString("|")
+    fun stateKey(): String {
+        val logoKey = if (logo.startsWith("data:", ignoreCase = true)) {
+            "data:${logo.length}:${logo.hashCode()}"
+        } else {
+            logo
+        }
+        val groupsKey = groups.joinToString(";") { group ->
+            listOf(
+                group.id?.toString() ?: "",
+                group.name,
+                group.monitors.joinToString(",") { "${it.id}:${it.sendUrl}:${it.url}" },
+            ).joinToString(":")
+        }
+        return listOf(
+            title,
+            slugValue,
+            description,
+            logoKey,
+            theme,
+            autoRefresh,
+            showTags.toString(),
+            showPoweredBy.toString(),
+            showOnlyLastHeartbeat.toString(),
+            showCertificateExpiry.toString(),
+            footerText,
+            customCss,
+            rssTitle,
+            analyticsType,
+            analyticsId,
+            analyticsScriptUrl,
+            domains,
+            groupsKey,
+        ).joinToString("|")
+    }
 
     val dirty = initialSnapshot != null && stateKey() != initialSnapshot
 
@@ -323,7 +363,15 @@ fun StatusPageEditScreen(
     }
 
     LaunchedEffect(slug, reloadKey) {
-        if (initialSnapshot != null && loadedReloadKey == reloadKey) {
+        // Data URLs are replaced by a sentinel in saved state. Always reload
+        // when any restored field carries the sentinel so it is never saved.
+        val restoredOmittedData = listOf(
+            logo,
+            loadedIcon,
+            loadedConfig?.optString("icon").orEmpty(),
+            loadedConfig?.optString("logo").orEmpty(),
+        ).any { it == OMITTED_DATA_URL }
+        if (initialSnapshot != null && loadedReloadKey == reloadKey && !restoredOmittedData) {
             loading = false
             return@LaunchedEffect
         }
@@ -457,6 +505,14 @@ fun StatusPageEditScreen(
                 if (!applyGroups(saved)) {
                     repository.notify("Status page saved, but the groups could not be refreshed.")
                 }
+                loadedConfig = JSONObject(config.toString())
+                loadedIcon = imageDataUrl
+                logoDirty = false
+                if (trimmedLogo.isEmpty() && imageDataUrl.isNotBlank() && imageDataUrl != "/icon.svg") {
+                    logo = imageDataUrl
+                }
+                loadedReloadKey = reloadKey
+                initialSnapshot = stateKey()
                 repository.notify("Status page saved.")
                 onBack()
             } catch (e: kotlinx.coroutines.CancellationException) {

@@ -73,6 +73,11 @@ absolute paths into project configuration.
   requests the first page via `monitorImportantHeartbeatListPaged` and updates
   `importantBeats`; `clearEvents` removes event messages and important flags but keeps heartbeat
   rows, and the UI wording must match that behavior.
+- Treat the server's `refresh` event as informational only: Uptime Kuma emits it immediately
+  before disconnecting; do not issue a refresh request from that event because reconnect/token
+  login reloads the snapshot. On an invalid/rejected token login or refresh-all, clear cached
+  server state before transitioning to `LoggedOut`; on logout, set `loggedIn` false before
+  reconnecting the socket so late events cannot flash the authenticated shell.
 - Notification edit routes store only the notification ID in saveable navigation state. Load the
   notification from repository state (`notifications`/`notificationsLoaded`); never serialize a
   provider draft with secrets into `rememberSaveable` or `Nav` JSON.
@@ -80,12 +85,21 @@ absolute paths into project configuration.
   effectively always active. Do not expose an Active switch or write `active` in notification
   config. Server columns (`id`, `user_id`, `name`, `type`, `active`, `isDefault`) override stale
   metadata found in old config JSON, and `applyExisting` is reset to false after save. Strip
-  notification metadata from provider config; raw mode edits provider JSON only.
+  notification metadata from provider config; raw mode edits provider JSON only. Notification
+  exports may omit top-level `type`/`name`; recover them from the config JSON only when the row
+  values are missing or blank, and always remove `config` after flattening. Defaults include
+  Slack `slackIncludeGroupName = true`, PagerDuty `https://events.pagerduty.com/v2/enqueue`, and
+  PagerDuty `autoResolve = "0"`. Guided fields validate required values and http(s) URLs,
+  multiline secrets (such as SMTP DKIM) must not be forced single-line, and switching providers
+  must not copy keys from the previous provider.
 - Validate server URLs with `normalizeServerUrl` (HTTPS, valid host, no credentials/query/fragment)
   and image URLs with `resolveImageUrl` (relative paths on the server or absolute HTTPS only).
-  Image downloads and public status page API reads must not follow redirects. Status page logos
-  use `validateStatusPageLogo`: server-relative path, absolute HTTPS, or an exact lowercase
-  `data:image/png;base64,` payload with valid non-empty base64.
+  Image downloads and public status page API reads must not follow redirects, must check the HTTP
+  status before reading the body, and are streaming-limited to 5 MiB (images) or 8 MiB (status
+  page responses/heartbeats). Status page logos use `validateStatusPageLogo`: server-relative path,
+  absolute HTTPS, or an exact lowercase `data:image/png;base64,` payload with valid non-empty
+  base64. Public previews decode both base64 and percent-encoded SVG data URLs (Uptime Kuma can
+  store uploaded SVGs as percent-encoded data URLs).
 - Load editable status page config from Socket.IO `getStatusPage` (`toJSON`), not only
   `/api/status-page/:slug` (`toPublicJSON`), because the public endpoint omits `domainNameList`.
   It also omits `custom_url` when `sendUrl` is disabled; that hidden URL cannot be recovered via
@@ -93,19 +107,48 @@ absolute paths into project configuration.
   Warn and require confirmation before saving a page whose groups contain send-URL-disabled
   monitors, because `saveStatusPage` rebuilds all `monitor_group` rows. Preserve the original
   `/icon.svg` icon when the logo field was not edited, and use the edited normalized slug for
-  Preview/Incidents.
+  Preview/Incidents. Never save data-URL logos or loaded config icon/logo data URLs into saved
+  instance state: use the omission sentinel savers, and reload whenever any restored field still
+  contains the sentinel so it can never be uploaded or saved.
 - Monitor validation in `MonitorRules.kt` must mirror 2.5.5 limits: non-ping `timeout` is a
   non-negative double (0.1 steps, 0 disables), ping `timeout` is rounded to a whole second
   (1..300, and not below `ping_per_request_timeout`), `packetSize` 1..65500, `ping_count` 1..100,
   per-request timeout 1..60, `responseMaxLength` 0..1048576, interval/retry at least 1,
   real-browser `screenshot_delay` >=0 and below half the interval in ms, valid accepted HTTP
   (100..599) / WebSocket (1000..4999) status codes/ranges, Radius credentials/station IDs,
-  Globalping hostname rules, and gRPC metadata editing.
+  Globalping hostname rules, and gRPC metadata editing. Use WHATWG-style URL checks (allow
+  underscores/Unicode hosts, validate port 0..65535, reject whitespace/control chars and unbracketed
+  IPv6 colons). MongoDB `databaseQuery` must be valid JSON. Globalping validates subtype/protocol,
+  TCP/DNS ports, HTTP method HEAD/GET/OPTIONS, auth none/basic/bearer/oauth2-cc (including OAuth
+  fields), response checks (`keyword`/`json-query` requirements), DNS record type list/regex, and
+  ping count 1..100. Switching monitor type resets interval/timeout to the target defaults and
+  converts or validates accepted status codes for the target HTTP/WebSocket family; GameDig ports
+  allow 0 and are read from game options.
+- Monitor editing details: load the latest heartbeat into `manual_status` for existing manual
+  monitors, and omit `manual_status` when no 0/1 heartbeat exists so the draft default (Up) does
+  not overwrite a stored Down/unknown state. Keep `forceInactive` on the form but strip it from the
+  payload; disable the Active switch when the parent is paused or `forceInactive` is true. After an
+  edit, apply pause/resume only when the effective active state actually changed, the monitor is
+  not forced inactive, and its parent group is not paused. Warn before moving a monitor out of a
+  group, trim submitted text, compare dirty state against a canonical snapshot, and snapshot the
+  payload/active/tags/oldTags/catalog before launching save. `createdMonitorId` must be saveable so
+  creation followed by rotation does not create a duplicate or wrongly enter clone mode.
 - Maintenance date strings preserve full seconds/fractions and offsets; naive dates are
   interpreted in the maintenance timezone (or server timezone for `SAME_AS_SERVER`). Reject
   naive dates when the effective timezone is unknown instead of shifting them. Preserve legacy
   `lastDay2`–`lastDay4` values and warn instead of silently dropping them; unsupported day tokens
-  must be removed before saving. Do not silently default blank/invalid times.
+  must be removed before saving. Do not silently default blank/invalid times. Maintenance timezones
+  accept only UTC or IANA region IDs (reject `GMT+3`, `UTC+03:00`, numeric offsets); recurring
+  daily start and end times must differ; disabling all status pages clears the selected pages;
+  snapshot payload and selected monitor/page IDs before saving. After acknowledging a maintenance
+  pause/resume, keep the row busy until repository state reports the target active value (with a
+  timeout error) so a second tap cannot race the first.
+- Important monitor events use offset-based pagination; because live important events can arrive
+  while scrolling, adjust the next request offset by live rows newer than the oldest fetched row
+  that are not already fetched, dedupe with canonical event identity, and only report `hasMore`
+  when a non-empty page has a trailing sentinel. Group detail and nested group rows use the
+  server-like aggregate status of active descendant leaves (paused children ignored, Down wins,
+  pending/maintenance propagate, empty group pending).
 - Server-created monitor and incident timestamps are UTC; display them via `formatKumaTimestamp`
   in the device timezone (same idea as `Beat.timeLabel`) rather than raw `take(16)`.
 - SFTP key authentication expects `sshAuthMethod = "privateKey"`, TCP `port` defaults
@@ -129,6 +172,7 @@ absolute paths into project configuration.
   `ui/Nav.kt`.
 - Destructive actions use `ConfirmDialog`.
 - Loading states use the shared components in `ui/Components.kt`.
+- Clear saved screen state (`StateHolder.removeState`) for route keys that leave the navigator stack.
 - Login and setup fields set Compose `ContentType` semantics (`Username`, `Password`, `NewUsername`,
   `NewPassword`) on `Field`/`PasswordField` so password managers such as Bitwarden can autofill
   them. Keep the Compose BOM at 2025.06.01 or newer for semantic autofill support.
@@ -155,7 +199,8 @@ and `KEY_PASSWORD` repository secrets. Never commit the keystore or its password
 breaks upgrades for every installed copy.
 
 Every push to `main` publishes a prerelease tagged `v<base>-main.<short sha>`. Pushing a `vX.Y.Z`
-tag publishes a stable release. The workflow injects `versionName` from the tag and `versionCode`
+tag publishes a stable release; stable tag validation is exactly `^v[0-9]+\.[0-9]+\.[0-9]+$` (no
+prerelease suffix on the ref). The workflow injects `versionName` from the tag and `versionCode`
 from the workflow run number through the `kumadroid.versionName` and `kumadroid.versionCode` Gradle
 properties.
 
