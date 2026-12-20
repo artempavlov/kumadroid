@@ -370,9 +370,9 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                 PasswordField(
                     "New password", newPassword, { newPassword = it },
                     supporting = if (newPassword.isNotEmpty() && !isStrongPassword(newPassword)) {
-                        "Use at least 6 characters with a mix of letters, digits or symbols."
+                        "Use at least 6 characters with at least two character types."
                     } else {
-                        "At least 6 characters with a mix of character types."
+                        "At least 6 characters with at least two character types."
                     },
                     isError = newPassword.isNotEmpty() && !isStrongPassword(newPassword),
                 )
@@ -487,7 +487,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         item {
             FormSection("Sessions") {
                 Text(
-                    "Revoke every other browser and API session connected to this account.",
+                    "Revoke every other browser or app session connected to this account.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -503,7 +503,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     if (confirmDisconnect) {
         ConfirmDialog(
             title = "Disconnect other sessions?",
-            message = "Every other browser and API client signed in to this account will be signed out.",
+            message = "Every other browser or app session signed in to this account will be disconnected.",
             confirmLabel = "Disconnect",
             destructive = true,
             onDismiss = { if (!disconnectBusy) confirmDisconnect = false },

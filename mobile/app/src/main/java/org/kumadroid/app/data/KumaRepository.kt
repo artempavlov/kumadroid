@@ -483,6 +483,7 @@ class KumaRepository(private val context: Context) {
         profiles.value = remaining
         secretStore.remove("token_$id")
         secretStore.remove("username_$id")
+        secretStore.remove("pending_api_key_$id")
         if (id == _activeProfileId.value) {
             if (remaining.isNotEmpty()) {
                 _activeProfileId.value = remaining.first().id
@@ -1513,6 +1514,26 @@ class KumaRepository(private val context: Context) {
         ensureOk(ack)
         val array = ack.optJSONArray("statusPages") ?: return emptyList()
         return (0 until array.length()).mapNotNull { array.optJSONObject(it)?.long("id") }
+    }
+
+    /** Encrypted storage for a one-time API key that has not been copied yet. */
+    fun readPendingApiKey(): String? {
+        val profileId = _activeProfileId.value
+        if (profileId.isBlank()) return null
+        return secretStore.read("pending_api_key_$profileId")
+    }
+
+    fun storePendingApiKey(key: String): Boolean {
+        val profileId = _activeProfileId.value
+        if (profileId.isBlank()) return false
+        val saved = secretStore.write("pending_api_key_$profileId", key)
+        if (!saved) notify("Could not securely save the API key. Copy it now before leaving this screen.")
+        return saved
+    }
+
+    fun clearPendingApiKey() {
+        val profileId = _activeProfileId.value
+        if (profileId.isNotBlank()) secretStore.remove("pending_api_key_$profileId")
     }
 
     suspend fun addApiKey(name: String, expires: String): String {

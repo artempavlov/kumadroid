@@ -36,7 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -52,7 +54,9 @@ import org.kumadroid.app.data.PING_PACKET_SIZE_MIN
 import org.kumadroid.app.data.PING_PER_REQUEST_TIMEOUT_MAX
 import org.kumadroid.app.data.PING_PER_REQUEST_TIMEOUT_MIN
 import org.kumadroid.app.data.switchMonitorType
-import org.kumadroid.app.data.validateMonitorInput
+import org.kumadroid.app.data.restoreMonitorDraft
+import org.kumadroid.app.data.sanitizeMonitorDraft
+import org.kumadroid.app.data.validateMonitorPayloadBeforeSend
 import org.kumadroid.app.data.MonitorCatalog.draft
 import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.isMqttWebsocketHostname
@@ -71,7 +75,7 @@ private data class IntCheck(
 
 private data class GameOption(val key: String, val label: String, val port: Int)
 
-private class MonitorForm(initial: JSONObject) {
+internal class MonitorForm(initial: JSONObject) {
     var json by mutableStateOf(initial)
         private set
     var revision by mutableIntStateOf(0)
@@ -222,6 +226,23 @@ private fun monitorTagsOf(monitor: JSONObject?): List<MonitorTag> {
     return tags
 }
 
+internal class MonitorEditRetainedEntry {
+    var form: MonitorForm? = null
+    var initialSnapshot: String? = null
+    var initialActive: Boolean? = null
+    var loadingError: String = ""
+}
+
+internal class MonitorEditRetainedStore : ViewModel() {
+    private val entries = mutableMapOf<String, MonitorEditRetainedEntry>()
+
+    fun entry(key: String): MonitorEditRetainedEntry = entries.getOrPut(key) { MonitorEditRetainedEntry() }
+
+    fun clear(key: String) {
+        entries.remove(key)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 // Connection-string hints below are examples, not embedded credentials.
 @SuppressLint("AuthLeak")
@@ -242,13 +263,18 @@ fun MonitorEditScreen(
     val remoteBrowsers by repository.remoteBrowsers.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    var form by remember(monitorId, cloneFromId) { mutableStateOf<MonitorForm?>(null) }
-    var loadingError by remember { mutableStateOf("") }
+    val retainedStore: MonitorEditRetainedStore = viewModel()
+    val draftRouteKey = "monitorEdit:${monitorId ?: ""}:${parentId ?: ""}:${cloneFromId ?: ""}"
+    val retained = remember(retainedStore, draftRouteKey) { retainedStore.entry(draftRouteKey) }
+    var form by remember(retained) { mutableStateOf(retained.form) }
+    var loadingError by remember(retained) { mutableStateOf(retained.loadingError) }
     var saveError by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
-    var selectedTagIds by remember { mutableStateOf<List<Long>>(emptyList()) }
-    var tagValues by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-    var oldTags by remember { mutableStateOf<List<MonitorTag>>(emptyList()) }
+    var selectedTagIds by rememberSaveable(stateSaver = LongListSaver) { mutableStateOf<List<Long>>(emptyList()) }
+    var tagValues by rememberSaveable(stateSaver = TagValuesSaver) { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    var oldTags by rememberSaveable(stateSaver = MonitorTagListSaver) { mutableStateOf<List<MonitorTag>>(emptyList()) }
+    var tagsInitialized by rememberSaveable { mutableStateOf(false) }
+    var savedDraft by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
     // Keep the ID returned by a successful add across rotation/process death so
     // retrying a partially completed save updates that monitor instead of
     // creating a duplicate. The screen state holder clears this when the route
@@ -256,8 +282,8 @@ fun MonitorEditScreen(
     var createdMonitorId by rememberSaveable { mutableStateOf<Long?>(null) }
     var gameOptions by remember { mutableStateOf<List<GameOption>>(emptyList()) }
     var pm2Options by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var initialSnapshot by remember { mutableStateOf<String?>(null) }
-    var initialActive by remember { mutableStateOf<Boolean?>(null) }
+    var initialSnapshot by remember(retained) { mutableStateOf(retained.initialSnapshot) }
+    var initialActive by remember(retained) { mutableStateOf(retained.initialActive) }
     var showDiscard by remember { mutableStateOf(false) }
     var pendingType by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -265,6 +291,7 @@ fun MonitorEditScreen(
     LaunchedEffect(monitorId, cloneFromId, reloadKey) {
         if (form != null) return@LaunchedEffect
         loadingError = ""
+        retained.loadingError = ""
         try {
             val requestedId = monitorId ?: createdMonitorId ?: cloneFromId
             val existing = requestedId?.let { repository.getMonitor(it) }
@@ -340,18 +367,37 @@ fun MonitorEditScreen(
             if (type == "push" && base.str("pushToken").isBlank()) {
                 base.put("pushToken", MonitorCatalog.newPushToken())
             }
-            form = MonitorForm(base)
-            initialSnapshot = base.canonicalMonitorSnapshot()
-            initialActive = if (existing != null && !cloning) base.bool("active", true) else null
-            val parsedTags = monitorTagsOf(existing)
-            oldTags = parsedTags
-            selectedTagIds = parsedTags.map { it.id }
-            tagValues = parsedTags.associate { it.id to it.value }
+            val baseSnapshot = base.canonicalMonitorSnapshot()
+            val baseActive = if (existing != null && !cloning) base.bool("active", true) else null
+            val merged = savedDraft?.let { restoreMonitorDraft(base, it) } ?: base
+            form = MonitorForm(merged).also { retained.form = it }
+            initialSnapshot = baseSnapshot.also { retained.initialSnapshot = it }
+            initialActive = baseActive.also { retained.initialActive = it }
+            if (!tagsInitialized) {
+                val parsedTags = monitorTagsOf(existing)
+                oldTags = parsedTags
+                selectedTagIds = parsedTags.map { it.id }
+                tagValues = parsedTags.associate { it.id to it.value }
+                tagsInitialized = true
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            loadingError = e.message ?: "Could not load monitor"
+            loadingError = (e.message ?: "Could not load monitor").also { retained.loadingError = it }
         }
+    }
+
+    val draftSource = form
+    LaunchedEffect(draftSource?.revision, draftSource) {
+        if (draftSource != null) {
+            savedDraft = sanitizeMonitorDraft(draftSource.json)
+        }
+    }
+
+    fun exitScreen(action: () -> Unit) {
+        retainedStore.clear(draftRouteKey)
+        savedDraft = null
+        action()
     }
 
     val current = form
@@ -369,7 +415,7 @@ fun MonitorEditScreen(
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 ) { Text("Retry") }
             }
-            TextButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Back") }
+            TextButton(onClick = { exitScreen(onBack) }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Back") }
         }
         return
     }
@@ -641,11 +687,11 @@ fun MonitorEditScreen(
         listOf(
             "tags", "path", "pathName", "childrenIDs",
             "forceInactive", "maintenance", "screenshot", "dns_last_result",
-            "includeSensitiveData", "responsecheck", "humanReadableInterval",
+            "includeSensitiveData", "humanReadableInterval",
             "globalpingdnsresolvetypeoptions", "conditionsText", "acceptedStatusCodesText",
             "kafkaBrokersText", "rabbitmqNodesText", "hasNotifications", "isParent",
         ).forEach { payload.remove(it) }
-        val validationError = validateMonitorInput(payload)
+        val validationError = validateMonitorPayloadBeforeSend(payload)
         if (validationError != null) {
             saveError = validationError
             return
@@ -743,6 +789,8 @@ fun MonitorEditScreen(
             } catch (_: Exception) {
                 repository.notify("Monitor saved, but the list could not be refreshed.")
             }
+            retainedStore.clear(draftRouteKey)
+            savedDraft = null
             onSaved(id)
         }
     }
@@ -762,7 +810,7 @@ fun MonitorEditScreen(
     )
     fun attemptBack() {
         if (saving) return
-        if (dirty) showDiscard = true else onBack()
+        if (dirty) showDiscard = true else exitScreen(onBack)
     }
     BackHandler(enabled = saving || dirty) {
         if (!saving) showDiscard = true
@@ -1712,7 +1760,7 @@ fun MonitorEditScreen(
             onDismiss = { showDiscard = false },
         ) {
             showDiscard = false
-            onBack()
+            exitScreen(onBack)
         }
     }
 }

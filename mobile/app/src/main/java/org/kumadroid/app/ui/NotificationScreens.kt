@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import org.kumadroid.app.data.KumaRepository
 import org.kumadroid.app.data.bool
@@ -353,6 +354,55 @@ private fun applyNotificationDefaults(type: String, config: JSONObject): JSONObj
     return config
 }
 
+internal data class NotificationProviderSwitchPlan(
+    val config: JSONObject,
+    val rawMode: Boolean,
+    val droppedKeys: List<String>,
+)
+
+private fun isMeaningfulNotificationValue(value: Any?): Boolean = when (value) {
+    null, JSONObject.NULL -> false
+    is String -> value.isNotBlank()
+    is JSONArray -> value.length() > 0
+    is JSONObject -> value.length() > 0
+    is Number, is Boolean -> true
+    else -> value.toString().isNotBlank()
+}
+
+internal fun planNotificationProviderSwitch(source: JSONObject, newType: String): NotificationProviderSwitchPlan {
+    val cleaned = JSONObject(source.toString())
+    notificationMetadataKeys.forEach { cleaned.remove(it) }
+    val targetFields = notificationFields[newType].orEmpty()
+    if (targetFields.isEmpty()) {
+        return NotificationProviderSwitchPlan(
+            config = cleaned,
+            rawMode = true,
+            droppedKeys = emptyList(),
+        )
+    }
+    val targetKeys = targetFields.mapTo(mutableSetOf()) { it.key }
+    val switched = JSONObject()
+    targetFields.forEach { field ->
+        if (cleaned.has(field.key)) switched.put(field.key, cleaned.get(field.key))
+    }
+    applyNotificationDefaults(newType, switched)
+    val droppedKeys = cleaned.keys().asSequence()
+        .filter { it !in targetKeys }
+        .filter { isMeaningfulNotificationValue(cleaned.opt(it)) }
+        .sorted()
+        .toList()
+    return NotificationProviderSwitchPlan(
+        config = switched,
+        rawMode = false,
+        droppedKeys = droppedKeys,
+    )
+}
+
+private data class PendingProviderSwitch(
+    val targetType: String,
+    val plan: NotificationProviderSwitchPlan,
+)
+
 internal fun notificationTypeLabel(type: String): String {
     if (type.isBlank()) return "Unknown provider"
     notificationTypeLabels[type]?.let { return it }
@@ -560,6 +610,7 @@ private fun NotificationEditor(
     var testResult by remember(notificationId) { mutableStateOf("") }
     var testOk by remember(notificationId) { mutableStateOf(false) }
     var showDiscard by remember { mutableStateOf(false) }
+    var pendingSwitch by remember(notificationId) { mutableStateOf<PendingProviderSwitch?>(null) }
     val isNew = notificationId == null
     val fields = notificationFields[type].orEmpty()
     val busy = saving || testing
@@ -735,6 +786,16 @@ private fun NotificationEditor(
         }
     }
 
+    fun applyProviderSwitch(targetType: String, plan: NotificationProviderSwitchPlan) {
+        pendingSwitch = null
+        type = targetType
+        config = JSONObject(plan.config.toString())
+        rawMode = plan.rawMode
+        rawText = plan.config.toString(2)
+        testResult = ""
+        error = ""
+    }
+
     fun attemptBack() {
         if (busy) return
         if (dirty) showDiscard = true else onBack()
@@ -775,32 +836,21 @@ private fun NotificationEditor(
                         notificationTypes.map { it to notificationTypeLabel(it) },
                         { newType ->
                             if (newType != type) {
-                                val nextConfig = if (rawMode) {
-                                    // Preserve edits typed in raw mode when switching provider types.
-                                    val parsed = runCatching { JSONObject(rawText) }.getOrNull()
-                                    if (parsed == null) {
-                                        error = "Configuration is not valid JSON. Fix it before changing provider type."
-                                        null
-                                    } else {
-                                        parsed
-                                    }
-                                } else {
-                                    JSONObject(config.toString())
+                                val parsed = try {
+                                    if (rawMode) JSONObject(rawText) else JSONObject(config.toString())
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    error = "Configuration is not valid JSON. Fix it before changing provider type."
+                                    null
                                 }
-                                if (nextConfig != null) {
-                                    notificationMetadataKeys.forEach { nextConfig.remove(it) }
-                                    val newFields = notificationFields[newType].orEmpty()
-                                    val switched = JSONObject()
-                                    newFields.forEach { field ->
-                                        if (nextConfig.has(field.key)) switched.put(field.key, nextConfig.get(field.key))
+                                if (parsed != null) {
+                                    val plan = planNotificationProviderSwitch(parsed, newType)
+                                    if (plan.droppedKeys.isNotEmpty()) {
+                                        pendingSwitch = PendingProviderSwitch(newType, plan)
+                                    } else {
+                                        applyProviderSwitch(newType, plan)
                                     }
-                                    applyNotificationDefaults(newType, switched)
-                                    type = newType
-                                    config = switched
-                                    rawMode = newFields.isEmpty()
-                                    rawText = switched.toString(2)
-                                    testResult = ""
-                                    error = ""
                                 }
                             }
                         },
@@ -916,6 +966,18 @@ private fun NotificationEditor(
                     }
                 }
             }
+        }
+    }
+
+    pendingSwitch?.let { pending ->
+        ConfirmDialog(
+            title = "Switch notification provider?",
+            message = "Switching to ${notificationTypeLabel(pending.targetType)} will discard configuration fields not supported by this provider: ${pending.plan.droppedKeys.joinToString(", ")}.",
+            confirmLabel = "Switch",
+            destructive = true,
+            onDismiss = { pendingSwitch = null },
+        ) {
+            applyProviderSwitch(pending.targetType, pending.plan)
         }
     }
 

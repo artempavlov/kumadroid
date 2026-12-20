@@ -118,9 +118,11 @@ internal fun countDescendantMonitors(monitors: List<Monitor>, rootId: Long): Int
 }
 
 /**
- * Mirrors Uptime Kuma's group check: paused children are ignored, any down
- * leaf makes the group down, pending or missing heartbeats make it pending,
- * and an empty group is pending.
+ * Mirrors Uptime Kuma 2.5.5's group check (`server/model/group.js`): only
+ * direct active children participate. A child group contributes its own last
+ * beat, not the accumulated status of its leaves. A paused group is -1, an
+ * empty group is pending, missing beats and pending beats produce pending,
+ * down wins, and maintenance/unknown statuses are ignored.
  */
 internal fun aggregateGroupStatus(
     group: Monitor,
@@ -128,37 +130,23 @@ internal fun aggregateGroupStatus(
     beats: Map<Long, List<Beat>>,
 ): Int {
     if (!group.active) return -1
-    if (group.json.bool("maintenance")) return KumaStatus.MAINTENANCE
-    val childrenByParent = monitors.groupBy { it.parent }
-    val seen = mutableSetOf(group.id)
-    val queue = ArrayDeque<Long>()
-    queue.add(group.id)
-    val leaves = mutableListOf<Monitor>()
-    while (queue.isNotEmpty()) {
-        val current = queue.removeFirst()
-        childrenByParent[current].orEmpty().forEach { child ->
-            if (seen.add(child.id)) {
-                if (child.type == "group") queue.add(child.id) else leaves.add(child)
-            }
+    val children = monitors.filter { it.parent == group.id }
+    if (children.isEmpty()) return KumaStatus.PENDING
+    var worst = KumaStatus.UP
+    for (child in children) {
+        if (!child.active) continue
+        val beat = beats[child.id]?.lastOrNull()
+        if (beat == null) {
+            if (worst == KumaStatus.UP) worst = KumaStatus.PENDING
+            continue
         }
-    }
-    if (leaves.isEmpty()) return KumaStatus.PENDING
-    val activeLeaves = leaves.filter { it.active }
-    if (activeLeaves.isEmpty()) return KumaStatus.UP
-    var pending = false
-    var maintenance = false
-    for (child in activeLeaves) {
-        when (statusForMonitor(child, beats[child.id])) {
+        when (beat.status) {
             KumaStatus.DOWN -> return KumaStatus.DOWN
-            KumaStatus.PENDING -> pending = true
-            KumaStatus.MAINTENANCE -> maintenance = true
+            KumaStatus.PENDING -> if (worst != KumaStatus.DOWN) worst = KumaStatus.PENDING
+            // UP, maintenance and unknown statuses leave the aggregate unchanged.
         }
     }
-    return when {
-        pending -> KumaStatus.PENDING
-        maintenance -> KumaStatus.MAINTENANCE
-        else -> KumaStatus.UP
-    }
+    return worst
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -205,6 +205,145 @@ internal fun maintenanceZoneOrNull(value: String?): ZoneId? {
     return runCatching { ZoneId.of(trimmed) }.getOrNull()
 }
 
+internal data class MaintenanceFormValues(
+    val title: String,
+    val description: String,
+    val strategy: String,
+    val active: Boolean,
+    val cron: String,
+    val duration: String,
+    val intervalDay: String,
+    val timezone: String,
+    val dateStart: String,
+    val dateEnd: String,
+    val timeStart: String,
+    val timeEnd: String,
+    val weekdays: Set<Int>,
+    val daysOfMonth: Set<String>,
+)
+
+internal fun validateMaintenanceForm(
+    values: MaintenanceFormValues,
+    serverTimezone: String?,
+    hasScope: Boolean,
+): String? {
+    if (values.title.isBlank()) return "Title is required"
+    if (!hasScope) return "Select at least one monitor or status page"
+    val timezoneValue = values.timezone.trim().ifBlank { "SAME_AS_SERVER" }
+    val effectiveZone: ZoneId? = if (timezoneValue == "SAME_AS_SERVER") {
+        maintenanceZoneOrNull(serverTimezone)
+    } else {
+        maintenanceZoneOrNull(timezoneValue)
+    }
+    if (timezoneValue != "SAME_AS_SERVER" && effectiveZone == null) {
+        return "Use a valid IANA timezone, UTC, or SAME_AS_SERVER"
+    }
+    val startParsed = parseMaintenanceDate(values.dateStart, effectiveZone)
+    val endParsed = parseMaintenanceDate(values.dateEnd, effectiveZone)
+    val start = startParsed.first
+    val end = endParsed.first
+    if (values.dateStart.isNotBlank() && start == null) {
+        return "Start date: ${startParsed.second ?: "Use an ISO date such as 2026-11-19T09:00"}"
+    }
+    if (values.dateEnd.isNotBlank() && end == null) {
+        return "End date: ${endParsed.second ?: "Use an ISO date such as 2026-11-19T10:00"}"
+    }
+    if (values.strategy == "single" && (start == null || end == null)) {
+        return "Start and end are required for a single maintenance window"
+    }
+    if (start != null && end != null && !end.isAfter(start)) {
+        return "End must be after start"
+    }
+    val startTime = parseTimeValue(values.timeStart)
+    val endTime = parseTimeValue(values.timeEnd)
+    if ((values.timeStart.isNotBlank() && startTime == null) || (values.timeEnd.isNotBlank() && endTime == null)) {
+        return "Use HH:mm for the daily time window"
+    }
+    if (values.timeStart.isBlank() != values.timeEnd.isBlank()) {
+        return "Enter both start and end daily times, or leave both empty"
+    }
+    if (values.strategy.startsWith("recurring-") && startTime != null && endTime != null && startTime == endTime) {
+        return "Start and end daily times must be different"
+    }
+    when (values.strategy) {
+        "cron" -> {
+            val fields = values.cron.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size
+            if (fields != 5 && fields != 6) {
+                return "Cron expression must have five fields (or six with seconds)"
+            }
+            if ((values.duration.trim().toIntOrNull() ?: 0) <= 0) {
+                return "Duration must be greater than zero"
+            }
+        }
+        "recurring-interval" -> {
+            if ((values.intervalDay.trim().toIntOrNull() ?: 0) <= 0) {
+                return "Interval must be greater than zero"
+            }
+        }
+        "recurring-weekday" -> {
+            if (values.weekdays.isEmpty()) {
+                return "Select at least one day of the week"
+            }
+        }
+        "recurring-day-of-month" -> {
+            if (values.daysOfMonth.isEmpty()) {
+                return "Select at least one day of the month"
+            }
+            val invalidDays = values.daysOfMonth.filter { token ->
+                token.toIntOrNull()?.let { it !in 1..31 } ?: (token !in setOf("lastDay1", "lastDay2", "lastDay3", "lastDay4"))
+            }
+            if (invalidDays.isNotEmpty()) {
+                return "Invalid day of month: ${invalidDays.sorted().joinToString(", ")}"
+            }
+        }
+    }
+    if (values.strategy.startsWith("recurring-") && (startTime == null || endTime == null)) {
+        return "Use HH:mm for the daily time window"
+    }
+    return null
+}
+
+internal fun buildMaintenancePayload(
+    draft: JSONObject,
+    values: MaintenanceFormValues,
+    includeId: Boolean,
+): JSONObject {
+    val obj = JSONObject(draft.toString())
+    if (!includeId) obj.remove("id")
+    obj.put("title", values.title.trim())
+    obj.put("description", values.description)
+    obj.put("strategy", values.strategy)
+    obj.put("active", values.active)
+    obj.put("timezoneOption", values.timezone.trim().ifBlank { "SAME_AS_SERVER" })
+    obj.put("cron", values.cron.trim())
+    val durationValue = values.duration.trim().toIntOrNull()?.takeIf { it > 0 }
+    if (durationValue != null) obj.put("durationMinutes", durationValue) else obj.remove("durationMinutes")
+    val intervalValue = values.intervalDay.trim().toIntOrNull()?.takeIf { it > 0 }
+    if (intervalValue != null) obj.put("intervalDay", intervalValue) else obj.remove("intervalDay")
+    obj.put(
+        "dateRange",
+        JSONArray().put(values.dateStart.ifBlank { JSONObject.NULL }).put(values.dateEnd.ifBlank { JSONObject.NULL }),
+    )
+    val parsedTimeStart = parseTime(values.timeStart)
+    val parsedTimeEnd = parseTime(values.timeEnd)
+    if (parsedTimeStart != null && parsedTimeEnd != null) {
+        obj.put("timeRange", JSONArray().put(parsedTimeStart).put(parsedTimeEnd))
+    } else {
+        obj.remove("timeRange")
+    }
+    obj.put("weekdays", JSONArray().apply { values.weekdays.sorted().forEach { put(it) } })
+    obj.put(
+        "daysOfMonth",
+        JSONArray().apply {
+            val numericDays = values.daysOfMonth.mapNotNull { it.toIntOrNull() }.sorted()
+            val symbolicDays = values.daysOfMonth.filter { it.toIntOrNull() == null }.sorted()
+            numericDays.forEach { put(it) }
+            symbolicDays.forEach { put(it) }
+        },
+    )
+    return obj
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MaintenanceEditScreen(
@@ -333,8 +472,8 @@ fun MaintenanceEditScreen(
             strategy = obj.str("strategy", "single")
             active = obj.bool("active", true)
             cron = obj.str("cron", "30 3 * * *")
-            duration = obj.optInt("durationMinutes", 60).takeIf { it > 0 }?.toString() ?: "60"
-            intervalDay = obj.optInt("intervalDay", 1).takeIf { it > 0 }?.toString() ?: "1"
+            duration = obj.opt("durationMinutes")?.takeUnless { it == JSONObject.NULL }?.toString()?.trim()?.ifBlank { "60" } ?: "60"
+            intervalDay = obj.opt("intervalDay")?.takeUnless { it == JSONObject.NULL }?.toString()?.trim()?.ifBlank { "1" } ?: "1"
             timezone = obj.str("timezoneOption", "SAME_AS_SERVER")
             val dates = obj.optJSONArray("dateRange")
             dateStart = normalizeDate(arrayString(dates, 0))
@@ -376,141 +515,36 @@ fun MaintenanceEditScreen(
         }
     }
 
-    fun build(): JSONObject {
-        val obj = JSONObject((draft ?: defaultMaintenance()).toString())
-        if (maintenanceId == null || maintenanceId <= 0) obj.remove("id")
-        obj.put("title", title.trim())
-        obj.put("description", description)
-        obj.put("strategy", strategy)
-        obj.put("active", active)
-        obj.put("timezoneOption", timezone.trim().ifBlank { "SAME_AS_SERVER" })
-        obj.put("cron", cron.trim())
-        obj.put("durationMinutes", duration.toIntOrNull() ?: 60)
-        obj.put("intervalDay", intervalDay.toIntOrNull() ?: 1)
-        obj.put(
-            "dateRange",
-            JSONArray().put(dateStart.ifBlank { JSONObject.NULL }).put(dateEnd.ifBlank { JSONObject.NULL }),
-        )
-        val parsedTimeStart = parseTime(timeStart)
-        val parsedTimeEnd = parseTime(timeEnd)
-        if (parsedTimeStart != null && parsedTimeEnd != null) {
-            obj.put(
-                "timeRange",
-                JSONArray().put(parsedTimeStart).put(parsedTimeEnd),
-            )
-        }
-        obj.put("weekdays", JSONArray().apply { weekdays.sorted().forEach { put(it) } })
-        obj.put(
-            "daysOfMonth",
-            JSONArray().apply {
-                val numericDays = daysOfMonth.mapNotNull { it.toIntOrNull() }.sorted()
-                val symbolicDays = daysOfMonth.filter { it.toIntOrNull() == null }.sorted()
-                numericDays.forEach { put(it) }
-                symbolicDays.forEach { put(it) }
-            },
-        )
-        return obj
-    }
+    fun formValues() = MaintenanceFormValues(
+        title = title,
+        description = description,
+        strategy = strategy,
+        active = active,
+        cron = cron,
+        duration = duration,
+        intervalDay = intervalDay,
+        timezone = timezone,
+        dateStart = dateStart,
+        dateEnd = dateEnd,
+        timeStart = timeStart,
+        timeEnd = timeEnd,
+        weekdays = weekdays,
+        daysOfMonth = daysOfMonth,
+    )
+
+    fun build(): JSONObject = buildMaintenancePayload(
+        draft ?: defaultMaintenance(),
+        formValues(),
+        includeId = maintenanceId != null && maintenanceId > 0,
+    )
 
     fun save() {
-        if (title.isBlank()) {
-            error = "Title is required"
-            return
-        }
-        if (selectedMonitors.isEmpty() &&
-            (if (allPages) statusPages.isEmpty() else selectedPages.isEmpty())
-        ) {
-            error = "Select at least one monitor or status page"
-            return
-        }
-        val timezoneValue = timezone.trim().ifBlank { "SAME_AS_SERVER" }
-        val effectiveZone: ZoneId? = if (timezoneValue == "SAME_AS_SERVER") {
-            maintenanceZoneOrNull(serverInfo?.timezone)
-        } else {
-            maintenanceZoneOrNull(timezoneValue)
-        }
-        if (timezoneValue != "SAME_AS_SERVER" && effectiveZone == null) {
-            error = "Use a valid IANA timezone, UTC, or SAME_AS_SERVER"
-            return
-        }
-        // A single window needs both effective dates. Cron and recurring
-        // windows may leave either or both dates blank, but any supplied
-        // date must parse, and naive dates are interpreted in the
-        // maintenance timezone (or the server timezone for SAME_AS_SERVER).
-        val startParsed = parseMaintenanceDate(dateStart, effectiveZone)
-        val endParsed = parseMaintenanceDate(dateEnd, effectiveZone)
-        val start = startParsed.first
-        val end = endParsed.first
-        if (dateStart.isNotBlank() && start == null) {
-            error = "Start date: ${startParsed.second ?: "Use an ISO date such as 2026-11-19T09:00"}"
-            return
-        }
-        if (dateEnd.isNotBlank() && end == null) {
-            error = "End date: ${endParsed.second ?: "Use an ISO date such as 2026-11-19T10:00"}"
-            return
-        }
-        if (strategy == "single" && (start == null || end == null)) {
-            error = "Start and end are required for a single maintenance window"
-            return
-        }
-        if (start != null && end != null && !end.isAfter(start)) {
-            error = "End must be after start"
-            return
-        }
-        val startTime = parseTimeValue(timeStart)
-        val endTime = parseTimeValue(timeEnd)
-        if ((timeStart.isNotBlank() && startTime == null) || (timeEnd.isNotBlank() && endTime == null)) {
-            error = "Use HH:mm for the daily time window"
-            return
-        }
-        if (timeStart.isBlank() != timeEnd.isBlank()) {
-            error = "Enter both start and end daily times, or leave both empty"
-            return
-        }
-        if (strategy.startsWith("recurring-") && startTime != null && endTime != null && startTime == endTime) {
-            error = "Start and end daily times must be different"
-            return
-        }
-        when (strategy) {
-            "cron" -> {
-                val fields = cron.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size
-                if (fields != 5 && fields != 6) {
-                    error = "Cron expression must have five fields (or six with seconds)"
-                    return
-                }
-                if ((duration.toIntOrNull() ?: 0) <= 0) {
-                    error = "Duration must be greater than zero"
-                    return
-                }
-            }
-            "recurring-interval" -> {
-                if ((intervalDay.toIntOrNull() ?: 0) <= 0) {
-                    error = "Interval must be greater than zero"
-                    return
-                }
-            }
-            "recurring-weekday" -> {
-                if (weekdays.isEmpty()) {
-                    error = "Select at least one day of the week"
-                    return
-                }
-            }
-            "recurring-day-of-month" -> {
-                if (daysOfMonth.isEmpty()) {
-                    error = "Select at least one day of the month"
-                    return
-                }
-                val invalidDays = daysOfMonth.filter { token ->
-                    token.toIntOrNull()?.let { it !in 1..31 } ?: (token !in setOf("lastDay1", "lastDay2", "lastDay3", "lastDay4"))
-                }
-                if (invalidDays.isNotEmpty()) {
-                    error = "Invalid day of month: ${invalidDays.sorted().joinToString(", ")}"
-                    return
-                }
-            }
-        }
-        if (strategy.startsWith("recurring-") && (startTime == null || endTime == null)) {
-            error = "Use HH:mm for the daily time window"
+        val values = formValues()
+        val hasScope = selectedMonitors.isNotEmpty() ||
+            (if (allPages) statusPages.isNotEmpty() else selectedPages.isNotEmpty())
+        val validationError = validateMaintenanceForm(values, serverInfo?.timezone, hasScope)
+        if (validationError != null) {
+            error = validationError
             return
         }
         val payload = build()

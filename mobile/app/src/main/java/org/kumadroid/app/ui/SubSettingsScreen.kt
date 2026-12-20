@@ -30,12 +30,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -123,6 +125,25 @@ object SubSettingsScreen {
     }
 }
 
+internal enum class ApiKeySettingsLoadState { LOADING, READY, FAILED }
+
+internal fun apiKeySettingsLoadState(
+    settings: JSONObject?,
+    loading: Boolean,
+    failed: Boolean,
+): ApiKeySettingsLoadState = when {
+    loading -> ApiKeySettingsLoadState.LOADING
+    settings != null && !failed -> ApiKeySettingsLoadState.READY
+    else -> ApiKeySettingsLoadState.FAILED
+}
+
+internal fun apiKeysManagementAvailable(
+    settings: JSONObject?,
+    loading: Boolean,
+    failed: Boolean,
+): Boolean = apiKeySettingsLoadState(settings, loading, failed) == ApiKeySettingsLoadState.READY &&
+    settings?.bool("disableAuth") != true
+
 @Composable
 private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
     val keys by repository.apiKeys.collectAsStateWithLifecycle()
@@ -138,40 +159,77 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
     var clearKey by remember { mutableStateOf<String?>(null) }
     var error by rememberSaveable { mutableStateOf("") }
     var settingsLoading by remember { mutableStateOf(repository.settings.value == null) }
+    var settingsFailed by remember { mutableStateOf(false) }
+    var settingsError by rememberSaveable { mutableStateOf("") }
+    var settingsReloadKey by remember { mutableIntStateOf(0) }
     var actingId by remember { mutableStateOf<Long?>(null) }
     var deletingBusy by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
+    val settingsLoadState = apiKeySettingsLoadState(settings, settingsLoading, settingsFailed)
+    val managementAvailable = apiKeysManagementAvailable(settings, settingsLoading, settingsFailed)
     val apiKeysDisabled = settings?.bool("disableAuth") == true
 
+    fun clearPendingKey() {
+        clearKey = null
+        repository.clearPendingApiKey()
+    }
+
     LaunchedEffect(Unit) {
-        if (repository.settings.value == null) {
-            settingsLoading = true
-            try {
-                repository.loadSettings()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = e.message ?: "Could not load server settings"
-            } finally {
-                settingsLoading = false
-            }
-        } else {
+        clearKey = repository.readPendingApiKey()
+    }
+
+    LaunchedEffect(settingsReloadKey) {
+        if (repository.settings.value != null) {
+            settingsLoading = false
+            settingsFailed = false
+            settingsError = ""
+            return@LaunchedEffect
+        }
+        settingsLoading = true
+        settingsFailed = false
+        settingsError = ""
+        try {
+            repository.loadSettings()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            settingsFailed = true
+            settingsError = e.message ?: "Could not load server settings"
+        } finally {
             settingsLoading = false
         }
+    }
+
+    LaunchedEffect(managementAvailable) {
+        if (!managementAvailable) adding = false
     }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
         item {
             TopBar("API keys", subtitle = "${keys.size} key${if (keys.size == 1) "" else "s"}", onBack = onBack, actions = {
-                if (!settingsLoading && !apiKeysDisabled) {
+                if (managementAvailable) {
                     IconButton(onClick = { adding = true }) { Icon(Icons.Default.Add, contentDescription = "Add API key") }
                 }
             })
         }
         if (error.isNotBlank()) item { InfoBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down) }
-        if (settingsLoading) {
+        if (settingsLoadState == ApiKeySettingsLoadState.LOADING) {
             item {
                 Text("Loading server settings…", Modifier.padding(horizontal = 20.dp, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else if (settingsLoadState == ApiKeySettingsLoadState.FAILED) {
+            item {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InfoBanner(
+                        settingsError.ifBlank { "Could not load server settings." },
+                        tone = KumaColors.Down,
+                    )
+                    OutlinedButton(
+                        onClick = { settingsReloadKey++ },
+                        enabled = !settingsLoading,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Retry") }
+                }
             }
         } else if (apiKeysDisabled) {
             item {
@@ -222,7 +280,7 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                     }
                     Switch(
                         checked = active,
-                        enabled = !expired && actingId == null,
+                        enabled = !expired && actingId == null && managementAvailable,
                         onCheckedChange = { enabled ->
                             if (actingId == null) {
                                 actingId = id
@@ -241,7 +299,7 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                             }
                         },
                     )
-                    IconButton(onClick = { deletingId = id }) {
+                    IconButton(enabled = managementAvailable, onClick = { deletingId = id }) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -250,7 +308,7 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
         }
     }
 
-    if (adding && !apiKeysDisabled) {
+    if (adding && managementAvailable) {
         var name by rememberSaveable { mutableStateOf("") }
         var expires by rememberSaveable { mutableStateOf("") }
         var dialogError by rememberSaveable { mutableStateOf("") }
@@ -292,10 +350,12 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                             error = ""
                             scope.launch {
                                 try {
-                                    clearKey = repository.addApiKey(
+                                    val createdKey = repository.addApiKey(
                                         name.trim(),
                                         formatApiKeyExpiryForServer(trimmedExpires, serverZone).orEmpty(),
                                     )
+                                    repository.storePendingApiKey(createdKey)
+                                    clearKey = createdKey
                                     adding = false
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     throw e
@@ -339,7 +399,7 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                 Button(onClick = {
                     clipboard.setText(AnnotatedString(value))
                     repository.notify("API key copied to clipboard.")
-                    clearKey = null
+                    clearPendingKey()
                 }) { Text("Copy and close") }
             },
         )

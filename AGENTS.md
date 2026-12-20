@@ -90,8 +90,11 @@ absolute paths into project configuration.
   values are missing or blank, and always remove `config` after flattening. Defaults include
   Slack `slackIncludeGroupName = true`, PagerDuty `https://events.pagerduty.com/v2/enqueue`, and
   PagerDuty `autoResolve = "0"`. Guided fields validate required values and http(s) URLs,
-  multiline secrets (such as SMTP DKIM) must not be forced single-line, and switching providers
-  must not copy keys from the previous provider.
+  multiline secrets (such as SMTP DKIM) must not be forced single-line. When switching providers,
+  use `planNotificationProviderSwitch`: keep target-compatible fields and apply target defaults;
+  for a raw-only target preserve the whole metadata-stripped config in raw mode; before dropping
+  meaningful incompatible keys, require confirmation. Keep the pending switch in memory only
+  (never `rememberSaveable`).
 - Validate server URLs with `normalizeServerUrl` (HTTPS, valid host, no credentials/query/fragment)
   and image URLs with `resolveImageUrl` (relative paths on the server or absolute HTTPS only).
   Image downloads and public status page API reads must not follow redirects, must check the HTTP
@@ -121,7 +124,9 @@ absolute paths into project configuration.
   IPv6 colons). MongoDB `databaseQuery` must be valid JSON. Globalping validates subtype/protocol,
   TCP/DNS ports, HTTP method HEAD/GET/OPTIONS, auth none/basic/bearer/oauth2-cc (including OAuth
   fields), response checks (`keyword`/`json-query` requirements), DNS record type list/regex, and
-  ping count 1..100. Switching monitor type resets interval/timeout to the target defaults and
+  ping count 1..100. Keep `responsecheck` on the payload through validation and strip it only after
+  validation succeeds (use `validateMonitorPayloadBeforeSend`). Switching monitor type resets
+  interval/timeout to the target defaults and
   converts or validates accepted status codes for the target HTTP/WebSocket family; GameDig ports
   allow 0 and are read from game options.
 - Monitor editing details: load the latest heartbeat into `manual_status` for existing manual
@@ -132,12 +137,22 @@ absolute paths into project configuration.
   not forced inactive, and its parent group is not paused. Warn before moving a monitor out of a
   group, trim submitted text, compare dirty state against a canonical snapshot, and snapshot the
   payload/active/tags/oldTags/catalog before launching save. `createdMonitorId` must be saveable so
-  creation followed by rotation does not create a duplicate or wrongly enter clone mode.
+  creation followed by rotation does not create a duplicate or wrongly enter clone mode. Retain the
+  full monitor draft, initial snapshot and initial active state in an activity-scoped ViewModel
+  (`MonitorEditRetainedStore`) across configuration changes; never put secrets in saved state.
+  Persist only `sanitizeMonitorDraft` output with `rememberSaveable` and on process recreation merge
+  it over the freshly loaded server/base draft via `restoreMonitorDraft` (keeping base secrets,
+  including nested Kafka SASL credentials). Restore tags with their savers plus a saveable
+  `tagsInitialized` flag, compare dirty state against the unmerged base snapshot, and clear both
+  retained and saved draft state on save, discard and back exit.
 - Maintenance date strings preserve full seconds/fractions and offsets; naive dates are
   interpreted in the maintenance timezone (or server timezone for `SAME_AS_SERVER`). Reject
   naive dates when the effective timezone is unknown instead of shifting them. Preserve legacy
   `lastDay2`–`lastDay4` values and warn instead of silently dropping them; unsupported day tokens
-  must be removed before saving. Do not silently default blank/invalid times. Maintenance timezones
+  must be removed before saving. Do not silently default blank/invalid times, durations or
+  intervals; build payloads with `buildMaintenancePayload` (removing stale `timeRange` when daily
+  times are cleared and omitting invalid duration/interval instead of substituting defaults) and
+  validate with `validateMaintenanceForm`. Maintenance timezones
   accept only UTC or IANA region IDs (reject `GMT+3`, `UTC+03:00`, numeric offsets); recurring
   daily start and end times must differ; disabling all status pages clears the selected pages;
   snapshot payload and selected monitor/page IDs before saving. After acknowledging a maintenance
@@ -146,9 +161,15 @@ absolute paths into project configuration.
 - Important monitor events use offset-based pagination; because live important events can arrive
   while scrolling, adjust the next request offset by live rows newer than the oldest fetched row
   that are not already fetched, dedupe with canonical event identity, and only report `hasMore`
-  when a non-empty page has a trailing sentinel. Group detail and nested group rows use the
-  server-like aggregate status of active descendant leaves (paused children ignored, Down wins,
-  pending/maintenance propagate, empty group pending).
+  when a non-empty page has a trailing sentinel. Serialize monitor event loads with a Mutex and
+  generation token, snapshot fetched and live rows before computing the offset, and only apply
+  loading/error updates from the newest request. Group detail and nested group rows use Uptime Kuma
+  2.5.5 `group.js` direct-child semantics: inactive groups are paused (-1); only direct children
+  are inspected using each child's own last beat (not descendant leaves); empty direct child list
+  is Pending; inactive children are skipped; missing beat turns Up into Pending; Down wins;
+  Pending wins over Up; Up and Maintenance are otherwise ignored; all-inactive children stay Up.
+  Incident loads and mutations are serialized with a Mutex and generation token; mutations guard
+  duplicate actions, disable/guard busy actions, and stale pagination responses are dropped.
 - Server-created monitor and incident timestamps are UTC; display them via `formatKumaTimestamp`
   in the device timezone (same idea as `Beat.timeLabel`) rather than raw `take(16)`.
 - SFTP key authentication expects `sshAuthMethod = "privateKey"`, TCP `port` defaults
@@ -156,15 +177,25 @@ absolute paths into project configuration.
   non-expiring API keys must send `expires: null` rather than `""`. API key expiration is sent as
   local `yyyy-MM-dd HH:mm:ss` (the UI accepts `yyyy-MM-dd HH:mm` with optional seconds), converted
   from the device timezone to the server timezone. Require known server timezone for non-empty
-  expiry, show the converted value with its zone, and hide API key management when `disableAuth` is
-  true.
+  expiry, show the converted value with its zone, and hide API key management until server
+  settings load successfully and when `disableAuth` is true. Keep a newly created one-time API key
+  in encrypted per-profile storage (`pending_api_key_<profileId>` via `SecretStore`) until copied,
+  not in saved instance state; restore it on screen entry, clear both state and storage on copy, and
+  remove it when deleting the profile. Settings load state needs explicit loading/failed/error with
+  Retry; failed/unknown settings must never expose Add/Create or the add dialog.
 - Uptime Kuma 2.5.5 always persists proxies with `active = true`; do not expose an Active switch.
   Proxy authentication requires username and password when enabled.
+- `disconnectOtherSocketClients` disconnects other Socket.IO browser/app sessions only; it does
+  not revoke API keys. Keep the security settings wording limited to browsers and app sessions.
+- Password strength requires at least six characters with at least two character types (lowercase,
+  uppercase, digits or symbols); keep validation messages and supporting text consistent.
 - `KumaSocket` emits `Connected` only after the Socket.IO handshake namespace packet (`0`) arrives,
   not on WebSocket open.
 - Use `rememberSaveable`/savers for non-secret form fields so they survive process death. Never
   put passwords, TOTP codes, session/API tokens, cloudflared tokens, provider configs containing
-  secrets, or remote browser WebSocket URLs with tokens into saved instance state.
+  secrets, or remote browser WebSocket URLs with tokens into saved instance state. Monitor drafts
+  persist only sanitized non-secret fields across process death; the full draft is retained in
+  memory across rotation and secrets are rehydrated from the server/base draft or defaults.
 
 ## UI conventions
 

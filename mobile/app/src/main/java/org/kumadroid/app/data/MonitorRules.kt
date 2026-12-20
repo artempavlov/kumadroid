@@ -117,6 +117,17 @@ private fun acceptedCodesValidForType(codes: List<String>, websocket: Boolean): 
     }
 }
 
+/**
+ * Validates a monitor payload with the editor-only Globalping response check
+ * still present, then removes that form-only sentinel before it is sent.
+ * Uptime Kuma 2.5.5 does not persist `responsecheck` from a monitor payload.
+ */
+internal fun validateMonitorPayloadBeforeSend(payload: JSONObject): String? {
+    validateMonitorInput(payload)?.let { return it }
+    payload.remove("responsecheck")
+    return null
+}
+
 internal fun validateMonitorInput(json: JSONObject): String? {
     val type = json.str("type")
     val body = json.str("body")

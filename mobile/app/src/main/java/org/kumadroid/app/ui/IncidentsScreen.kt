@@ -41,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,7 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import org.kumadroid.app.data.KumaRepository
@@ -67,6 +71,13 @@ private val incidentStyles = listOf(
     "dark" to "Dark",
 )
 
+internal fun mergeIncidentRows(
+    existing: List<JSONObject>,
+    page: List<JSONObject>,
+    append: Boolean,
+): List<JSONObject> = (if (append) existing + page else page)
+    .distinctBy { it.optString("id").ifBlank { it.toString() } }
+
 @Composable
 fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -81,33 +92,118 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
     var nextCursor by remember { mutableStateOf<String?>(null) }
     var hasMore by remember { mutableStateOf(false) }
     var acting by remember { mutableStateOf(false) }
+    val operationMutex = remember { Mutex() }
+    var operationGeneration by remember { mutableIntStateOf(0) }
 
-    suspend fun load(cursor: String? = null, append: Boolean = false) {
-        loading = true
+    suspend fun fetchAndApply(cursor: String?, append: Boolean, token: Int) {
+        val ack = repository.getIncidentHistory(slug, cursor)
+        if (token != operationGeneration) return
+        val rows = ack.optJSONArray("incidents") ?: JSONArray()
+        val parsed = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+        incidents = mergeIncidentRows(incidents, parsed, append)
+        nextCursor = ack.optString("nextCursor").takeIf { it.isNotBlank() && it != "null" }
+        hasMore = ack.optBoolean("hasMore")
+        error = ""
+    }
+
+    suspend fun loadLocked(cursor: String?, append: Boolean, token: Int, fallback: String) {
         try {
-            val ack = repository.getIncidentHistory(slug, cursor)
-            val rows = ack.optJSONArray("incidents") ?: JSONArray()
-            val parsed = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
-            incidents = (if (append) incidents + parsed else parsed)
-                .distinctBy { it.optString("id").ifBlank { it.toString() } }
-            nextCursor = ack.optString("nextCursor").takeIf { it.isNotBlank() && it != "null" }
-            hasMore = ack.optBoolean("hasMore")
-            error = ""
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = e.message ?: "Could not load incidents"
+            operationMutex.withLock {
+                if (token != operationGeneration) return@withLock
+                try {
+                    fetchAndApply(cursor, append, token)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (token == operationGeneration) error = e.message ?: fallback
+                }
+            }
         } finally {
-            loading = false
+            if (token == operationGeneration) loading = false
         }
     }
 
-    LaunchedEffect(slug) { load() }
+    fun launchLoad(cursor: String?, append: Boolean) {
+        if (loading || acting || savingEditor) return
+        val token = ++operationGeneration
+        loading = true
+        scope.launch {
+            loadLocked(cursor, append, token, "Could not load incidents")
+        }
+    }
+
+    fun launchMutation(
+        busy: Boolean,
+        setBusy: (Boolean) -> Unit,
+        onError: (String) -> Unit,
+        fallbackError: String,
+        mutation: suspend () -> Unit,
+        onSuccess: (() -> Unit)? = null,
+    ) {
+        if (busy || loading || acting || savingEditor) return
+        val token = ++operationGeneration
+        loading = true
+        setBusy(true)
+        scope.launch {
+            try {
+                operationMutex.withLock {
+                    if (token != operationGeneration) return@withLock
+                    try {
+                        mutation()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (token == operationGeneration) onError(e.message ?: fallbackError)
+                        return@withLock
+                    }
+                    if (token != operationGeneration) return@withLock
+                    error = ""
+                    onSuccess?.invoke()
+                    try {
+                        fetchAndApply(null, append = false, token = token)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (token == operationGeneration) error = e.message ?: "Could not load incidents"
+                    }
+                }
+            } finally {
+                setBusy(false)
+                if (token == operationGeneration) loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(slug) {
+        val token = ++operationGeneration
+        loading = true
+        incidents = emptyList()
+        nextCursor = null
+        hasMore = false
+        error = ""
+        try {
+            operationMutex.withLock {
+                if (token != operationGeneration) return@withLock
+                try {
+                    fetchAndApply(null, append = false, token = token)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (token == operationGeneration) error = e.message ?: "Could not load incidents"
+                }
+            }
+        } finally {
+            if (token == operationGeneration) loading = false
+        }
+    }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
         item {
             TopBar("Incidents", subtitle = slug, onBack = onBack, actions = {
-                IconButton(onClick = { editing = null; editorError = ""; showEditor = true }) {
+                IconButton(
+                    enabled = !loading && !acting && !savingEditor,
+                    onClick = { if (!loading && !acting && !savingEditor) { editing = null; editorError = ""; showEditor = true } },
+                ) {
                     Icon(Icons.Default.Add, contentDescription = "New incident")
                 }
             })
@@ -137,40 +233,31 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
                     title = "No incidents yet",
                     message = "Post your first incident to inform status page visitors.",
                     actionLabel = "New incident",
-                    onAction = { editing = null; editorError = ""; showEditor = true },
+                    onAction = { if (!loading && !acting && !savingEditor) { editing = null; editorError = ""; showEditor = true } },
                 )
             }
         }
         items(incidents, key = { it.optString("id").ifBlank { it.toString() } }) { incident ->
             IncidentCard(
                 incident = incident,
-                onEdit = { editing = incident; editorError = ""; showEditor = true },
+                onEdit = { if (!loading && !acting && !savingEditor) { editing = incident; editorError = ""; showEditor = true } },
                 onResolve = {
                     val id = incident.optLong("id")
-                    if (acting) return@IncidentCard
                     if (id <= 0) {
                         error = "This incident has no valid identifier."
                     } else {
-                        acting = true
-                        scope.launch {
-                            try {
-                                try {
-                                    repository.resolveIncident(slug, id)
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Could not resolve incident"
-                                    return@launch
-                                }
-                                error = ""
+                        launchMutation(
+                            busy = acting,
+                            setBusy = { acting = it },
+                            onError = { error = it },
+                            fallbackError = "Could not resolve incident",
+                            mutation = { repository.resolveIncident(slug, id) },
+                            onSuccess = {
                                 incidents = incidents.map {
                                     if (it.optLong("id") == id) JSONObject(it.toString()).put("active", false) else it
                                 }
-                                load()
-                            } finally {
-                                acting = false
-                            }
-                        }
+                            },
+                        )
                     }
                 },
                 onDelete = { confirmDelete = incident },
@@ -180,9 +267,9 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
             item {
                 OutlinedButton(
                     onClick = {
-                        nextCursor?.let { cursor -> scope.launch { load(cursor, append = true) } }
+                        nextCursor?.let { cursor -> launchLoad(cursor, append = true) }
                     },
-                    enabled = !loading,
+                    enabled = !loading && !acting && !savingEditor,
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                 ) { Text(if (loading) "Loading…" else "Load more") }
             }
@@ -191,27 +278,18 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
             item {
                 TextButton(
                     onClick = {
-                        if (acting) return@TextButton
-                        acting = true
-                        scope.launch {
-                            try {
-                                try {
-                                    repository.unpinIncidents(slug)
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Could not unpin incidents"
-                                    return@launch
-                                }
-                                error = ""
+                        launchMutation(
+                            busy = acting,
+                            setBusy = { acting = it },
+                            onError = { error = it },
+                            fallbackError = "Could not unpin incidents",
+                            mutation = { repository.unpinIncidents(slug) },
+                            onSuccess = {
                                 incidents = incidents.map { JSONObject(it.toString()).put("pin", false) }
-                                load()
-                            } finally {
-                                acting = false
-                            }
-                        }
+                            },
+                        )
                     },
-                    enabled = !acting,
+                    enabled = !acting && !loading && !savingEditor,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 ) { Text("Unpin all incidents") }
             }
@@ -225,28 +303,19 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
             error = editorError,
             onDismiss = { if (!savingEditor) showEditor = false },
             onSave = { payload ->
-                if (savingEditor) return@IncidentEditorDialog
-                savingEditor = true
-                scope.launch {
-                    editorError = ""
-                    try {
-                        val id = editing?.optLong("id")
-                        try {
-                            if (id != null && id > 0) repository.editIncident(slug, id, payload)
-                            else repository.postIncident(slug, payload)
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            editorError = e.message ?: "Could not save incident"
-                            return@launch
-                        }
-                        showEditor = false
-                        error = ""
-                        load()
-                    } finally {
-                        savingEditor = false
-                    }
-                }
+                val id = editing?.optLong("id")
+                launchMutation(
+                    busy = savingEditor,
+                    setBusy = { savingEditor = it },
+                    onError = { editorError = it },
+                    fallbackError = "Could not save incident",
+                    mutation = {
+                        editorError = ""
+                        if (id != null && id > 0) repository.editIncident(slug, id, payload)
+                        else repository.postIncident(slug, payload)
+                    },
+                    onSuccess = { showEditor = false },
+                )
             },
         )
     }
@@ -258,30 +327,20 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
             destructive = true,
             onConfirm = {
                 val id = incident.optLong("id")
-                if (acting) {
-                    // ignore duplicate tap while an action is already running
-                } else if (id <= 0) {
+                if (id <= 0) {
                     error = "This incident has no valid identifier."
                 } else {
-                    acting = true
-                    scope.launch {
-                        try {
-                            try {
-                                repository.deleteIncident(slug, id)
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                error = e.message ?: "Could not delete incident"
-                                return@launch
-                            }
+                    launchMutation(
+                        busy = acting,
+                        setBusy = { acting = it },
+                        onError = { error = it },
+                        fallbackError = "Could not delete incident",
+                        mutation = { repository.deleteIncident(slug, id) },
+                        onSuccess = {
                             confirmDelete = null
-                            error = ""
                             incidents = incidents.filterNot { it.optLong("id") == id }
-                            load()
-                        } finally {
-                            acting = false
-                        }
-                    }
+                        },
+                    )
                 }
             },
             onDismiss = { confirmDelete = null },

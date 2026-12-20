@@ -78,9 +78,12 @@ codes, keywords, JSON paths, gRPC metadata, DNS records, database queries, SNMP,
 notification bindings. Non-ping timeouts accept decimals and `0`; ping timeouts are rounded to whole
 seconds. Numeric limits, accepted status code ranges, Radius fields, MongoDB JSON queries and
 Globalping subtype, protocol, HTTP method, authentication, response check, DNS record and ping
-fields are validated against Uptime Kuma 2.5.5 before saving. Changing a monitor's type resets
-interval and timeout to the target type's defaults and converts or replaces accepted status codes
-when the target family differs. Group detail shows the aggregate status of its children.
+fields are validated against Uptime Kuma 2.5.5 before saving; `responsecheck` is kept through
+validation and stripped from the outgoing payload only after validation succeeds. Changing a
+monitor's type resets interval and timeout to the target type's defaults and converts or replaces
+accepted status codes when the target family differs. Group detail uses Uptime Kuma's direct-child
+aggregate: inactive children are ignored, the worst direct child beat wins (Down over Pending over
+Up), maintenance is ignored, an empty group is Pending and all-inactive children stay Up.
 
 ## Known limitations
 
@@ -105,12 +108,17 @@ when the target family differs. Group detail shows the aggregate status of its c
   deprecated Slack/Rocket.Chat legacy webhook fields are supported. Guided fields validate required
   values and http(s) URLs, prefill PagerDuty's Events API URL and auto-resolve mode and Slack's
   include-group-name default, and support multiline SMTP DKIM and other multiline secrets. Raw JSON
-  strips metadata, and switching providers does not carry fields from the previous provider.
+  strips metadata. Switching providers keeps fields compatible with the target schema, preserves
+  the stripped configuration when the target only supports raw JSON, and asks for confirmation
+  before discarding meaningful incompatible fields.
 - Uptime Kuma 2.5.5 always stores proxies as active, so the app has no proxy Active switch.
   Proxy authentication requires both username and password.
 - API key expiry is converted from the device timezone to the server timezone and therefore
-  requires loaded server time information. Without it, only non-expiring keys can be created. API
-  key management is hidden when server authentication is disabled.
+  requires loaded server time information. Without it, only non-expiring keys can be created. A
+  newly created one-time key is kept in encrypted per-profile storage until copied, so returning to
+  the screen after rotation or process recreation does not lose it; copying clears it. API key
+  management is hidden until server settings load successfully and when server authentication is
+  disabled, and a failed settings load shows an error with Retry instead of key actions.
 - The editor exposes SNMPv3 fields, but Uptime Kuma 2.5.5 does not persist or return the
   SNMPv3 username. Use SNMP v1 or v2c for that server version.
 - Monthly maintenance supports the server's "last day of month" (`lastDay1`) option only; the
@@ -118,16 +126,22 @@ when the target family differs. Group detail shows the aggregate status of its c
   flagged on edit so they are not silently discarded.
 - Polling of non-important monitor event history is bounded by the server's period response;
   important events are paginated and the first page is requested when the monitor detail screen
-  opens, because Uptime Kuma 2.5.5 does not include them in the login burst. Loading more accounts
-  for live important events inserted ahead of the oldest fetched row so offset-based pages do not
+  opens, because Uptime Kuma 2.5.5 does not include them in the login burst. Loads are serialized
+  and stale responses discarded; loading more snapshots live important events under the same lock
+  and accounts for rows inserted ahead of the oldest fetched row so offset-based pages do not
   repeat or skip entries.
 - The notification editor provides guided fields for common providers; other providers and
   remaining advanced fields stay editable as raw JSON.
 - When setting a new password, the app checks for at least six characters and two character
   classes (lowercase, uppercase, digits or symbols). The server makes the final decision.
 - Non-secret form state survives process recreation, while passwords, tokens, provider configs
-  with secrets, and raw browser WebSocket URLs are intentionally kept in memory only. Saved
-  navigation state for popped routes is cleared as the stack changes.
+  with secrets, and raw browser WebSocket URLs are intentionally kept in memory only. The full
+  monitor draft (including secrets) is retained in memory across configuration changes; after
+  process death only a sanitized non-secret draft is restored and secret fields are rehydrated from
+  the server/base data or defaults. Saved navigation state for popped routes is cleared as the stack
+  changes. Incident mutations and pagination are serialized, and stale loads cannot overwrite newer
+  mutations. Maintenance validation no longer silently defaults blank/invalid durations, intervals
+  or times, and stale daily time ranges are removed when cleared.
 
 ## Requirements
 
