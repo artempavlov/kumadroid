@@ -570,6 +570,7 @@ private fun GroupCard(
                 heartbeats = heartbeats,
                 showBars = showBars,
                 onOpen = onOpen,
+                onEdit = onEdit,
                 onTogglePause = onTogglePause,
                 dockerHosts = dockerHosts,
                 actionBusy = actionBusy,
@@ -588,6 +589,7 @@ private fun MonitorTreeRow(
     heartbeats: Map<Long, List<Beat>>,
     showBars: Boolean,
     onOpen: (Long) -> Unit,
+    onEdit: (Long) -> Unit,
     onTogglePause: (Long) -> Unit,
     dockerHosts: List<org.json.JSONObject>,
     actionBusy: Boolean,
@@ -632,11 +634,15 @@ private fun MonitorTreeRow(
                     modifier = Modifier.size(16.dp),
                 )
             }
+            IconButton(onClick = { onEdit(monitor.id) }) {
+                Icon(Icons.Default.Edit, contentDescription = "Edit group", modifier = Modifier.size(16.dp))
+            }
         }
         val nextAncestors = ancestors + monitor.id
         childrenByParent[monitor.id].orEmpty().forEach { child ->
             MonitorTreeRow(
                 child, depth + 1, childrenByParent, visibleIds, heartbeats, showBars, onOpen,
+                onEdit = onEdit,
                 onTogglePause = onTogglePause,
                 dockerHosts = dockerHosts,
                 actionBusy = actionBusy,
@@ -668,6 +674,19 @@ private fun MonitorTreeRow(
             Box(Modifier.width(88.dp)) {
                 HeartbeatBars(heartbeats[monitor.id].orEmpty(), count = 18, height = 20)
             }
+        }
+        IconButton(
+            onClick = { onTogglePause(monitor.id) },
+            enabled = !monitor.parentInactive && !actionBusy,
+        ) {
+            Icon(
+                if (monitor.active) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (monitor.active) "Pause monitor" else "Resume monitor",
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        IconButton(onClick = { onEdit(monitor.id) }) {
+            Icon(Icons.Default.Edit, contentDescription = "Edit monitor", modifier = Modifier.size(16.dp))
         }
     }
 }

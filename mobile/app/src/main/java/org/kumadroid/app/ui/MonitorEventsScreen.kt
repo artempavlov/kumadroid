@@ -63,7 +63,7 @@ fun MonitorEventsScreen(
         (live + beats)
             .distinctBy {
                 "${it.monitorId}|${it.time}|${it.status}|${it.msg}|${it.ping}|" +
-                    "${it.important}|${it.retries}|${it.duration}|${it.response}"
+                    "${it.important}|${it.retries}|${it.duration}|${it.response}|${it.downCount}"
             }
             .sortedByDescending { it.timeMillis }
     }

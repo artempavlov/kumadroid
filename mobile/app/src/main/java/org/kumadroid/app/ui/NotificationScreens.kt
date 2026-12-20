@@ -481,7 +481,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
             val value = out.opt(field.key) ?: return@forEach
             if (value is String) {
                 val text = value.trim()
-                if (text.isEmpty()) {
+                if (text.isEmpty() || text == "-") {
                     out.remove(field.key)
                 } else {
                     out.put(
@@ -768,7 +768,7 @@ fun NotificationEditScreen(repository: KumaRepository, draft: String?, onBack: (
                             Text(if (testing) "Testing…" else "Send test")
                         }
                         Button(
-                            enabled = name.isNotBlank() && !busy,
+                            enabled = name.isNotBlank() && !busy && !invalidDraft,
                             onClick = { save() },
                             modifier = Modifier.weight(1f),
                         ) { Text(if (saving) "Saving…" else "Save") }

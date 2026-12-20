@@ -13,14 +13,21 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Encrypts session credentials with an Android Keystore AES-GCM key before
  * persisting them. Values written by older versions without the `enc1:` prefix
- * are migrated by [read] and re-encrypted by [write].
+ * are returned as-is and transparently re-encrypted on read when possible; if
+ * encryption fails, the legacy plaintext is left untouched so credentials are
+ * not lost.
  */
 internal class SecretStore(context: Context) {
     private val prefs = context.getSharedPreferences("kuma_session", Context.MODE_PRIVATE)
 
     fun read(key: String): String? {
         val stored = prefs.getString(key, null) ?: return null
-        if (!stored.startsWith(PREFIX)) return stored
+        if (!stored.startsWith(PREFIX)) {
+            // Best-effort migration of legacy plaintext values. The plaintext is
+            // still returned if encryption fails, so credentials are not lost.
+            write(key, stored)
+            return stored
+        }
         return runCatching {
             val packed = Base64.decode(stored.substring(PREFIX.length), Base64.NO_WRAP)
             if (packed.size <= IV_SIZE) return null
@@ -30,10 +37,10 @@ internal class SecretStore(context: Context) {
         }.getOrNull()
     }
 
-    fun write(key: String, value: String?) {
+    fun write(key: String, value: String?): Boolean {
         if (value.isNullOrEmpty()) {
             prefs.edit().remove(key).apply()
-            return
+            return true
         }
         val encrypted = runCatching {
             val iv = ByteArray(IV_SIZE).also { java.security.SecureRandom().nextBytes(it) }
@@ -41,8 +48,9 @@ internal class SecretStore(context: Context) {
             cipher.init(Cipher.ENCRYPT_MODE, secretKey(), GCMParameterSpec(TAG_BITS, iv))
             val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
             PREFIX + Base64.encodeToString(iv + ciphertext, Base64.NO_WRAP)
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return false
         prefs.edit().putString(key, encrypted).apply()
+        return true
     }
 
     fun remove(key: String) {

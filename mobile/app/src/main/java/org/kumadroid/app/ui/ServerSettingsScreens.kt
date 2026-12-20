@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -301,6 +302,8 @@ internal fun parseDayList(text: String): JSONArray? {
 fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var twoFa by remember { mutableStateOf<Boolean?>(null) }
+    var twoFaReload by remember { mutableStateOf(0) }
+    var twoFaError by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
@@ -329,17 +332,29 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         setupDialogError = ""
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(twoFaReload) {
+        twoFa = null
+        twoFaError = ""
         try {
             twoFa = repository.twoFaStatus()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            error = e.message ?: "Could not read 2FA status"
+            twoFaError = e.message ?: "Could not read 2FA status"
         }
     }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { TopBar("Security", subtitle = "Password and two-factor authentication", onBack = onBack) }
-        if (error.isNotBlank()) item { InfoBanner(error, Modifier.fillMaxWidth(), KumaColors.Down) }
+        if (error.isNotBlank() || twoFaError.isNotBlank()) {
+            item {
+                InfoBanner(
+                    error.ifBlank { twoFaError },
+                    Modifier.fillMaxWidth(),
+                    KumaColors.Down,
+                )
+            }
+        }
 
         item {
             FormSection("Change password") {
@@ -391,7 +406,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         item {
             FormSection("Two-factor authentication") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (twoFa == null && error.isBlank()) {
+                    if (twoFa == null && twoFaError.isBlank()) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
                         Icon(
@@ -403,12 +418,16 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     Spacer(Modifier.size(8.dp))
                     Text(
                         when (twoFa) {
-                            null -> if (error.isNotBlank()) "2FA status unavailable" else "Checking status…"
+                            null -> if (twoFaError.isNotBlank()) "2FA status unavailable" else "Checking status…"
                             true -> "2FA is enabled"
                             false -> "2FA is not enabled"
                         },
                         style = MaterialTheme.typography.titleSmall,
                     )
+                    if (twoFa == null && twoFaError.isNotBlank()) {
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { twoFaReload += 1 }) { Text("Retry") }
+                    }
                 }
                 if (twoFa == false) {
                     Text(
@@ -805,7 +824,7 @@ fun AboutScreen(repository: KumaRepository, onBack: () -> Unit) {
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "This application stores the server address, your session token and the optional self-signed certificate preference on this device. It does not store your password.",
+                    "This application stores the server address, your encrypted username and session token, and the optional self-signed certificate preference on this device. Credentials are encrypted with a key held by the Android Keystore. It does not store your password.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

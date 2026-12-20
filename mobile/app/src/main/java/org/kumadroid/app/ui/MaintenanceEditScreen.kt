@@ -190,7 +190,14 @@ fun MaintenanceEditScreen(
             val sourceId = if (maintenanceId != null && maintenanceId > 0) maintenanceId else cloneFromId
             val isClone = maintenanceId == null || maintenanceId <= 0
             val obj = if (sourceId != null && sourceId > 0) {
-                (repository.getMaintenance(sourceId) ?: defaultMaintenance()).let {
+                val loaded = repository.getMaintenance(sourceId)
+                if (loaded == null) {
+                    draft = null
+                    initialSnapshot = null
+                    error = "This maintenance window no longer exists."
+                    return@LaunchedEffect
+                }
+                loaded.let {
                     if (isClone) {
                         it.put("id", JSONObject.NULL)
                         it.put("title", "Clone of ${it.optString("title")}")

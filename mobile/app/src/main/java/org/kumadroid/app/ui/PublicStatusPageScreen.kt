@@ -85,9 +85,11 @@ fun PublicStatusPageScreen(
     suspend fun load(first: Boolean) = loadMutex.withLock {
         if (first) loading = true else refreshing = true
         try {
-            data = repository.fetchStatusPageData(slug)
-            heartbeats = repository.fetchStatusPageHeartbeats(slug)
-            refreshSeconds = (data?.optJSONObject("config")?.num("autoRefreshInterval", 300) ?: 300)
+            val nextData = repository.fetchStatusPageData(slug)
+            val nextHeartbeats = repository.fetchStatusPageHeartbeats(slug)
+            data = nextData
+            heartbeats = nextHeartbeats
+            refreshSeconds = (nextData.optJSONObject("config")?.num("autoRefreshInterval", 300) ?: 300)
                 .coerceAtLeast(5)
             error = ""
         } catch (e: Exception) {

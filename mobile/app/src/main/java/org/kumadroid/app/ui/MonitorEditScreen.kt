@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -127,6 +128,16 @@ private class MonitorForm(initial: JSONObject) {
     fun snapshot(): String = json.toString()
 }
 
+private fun monitorTagsOf(monitor: JSONObject?): List<MonitorTag> {
+    val tags = mutableListOf<MonitorTag>()
+    val arr = monitor?.optJSONArray("tags") ?: JSONArray()
+    for (i in 0 until arr.length()) {
+        val item = arr.optJSONObject(i) ?: continue
+        tags.add(MonitorTag(item))
+    }
+    return tags
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 // Connection-string hints below are examples, not embedded credentials.
 @SuppressLint("AuthLeak")
@@ -205,13 +216,7 @@ fun MonitorEditScreen(
             }
             form = MonitorForm(base)
             initialSnapshot = base.toString()
-            val parsedTags = mutableListOf<MonitorTag>()
-            val arr = existing?.optJSONArray("tags") ?: JSONArray()
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                val tag = MonitorTag(item)
-                parsedTags.add(tag)
-            }
+            val parsedTags = monitorTagsOf(existing)
             oldTags = parsedTags
             selectedTagIds = parsedTags.map { it.id }
             tagValues = parsedTags.associate { it.id to it.value }
@@ -391,6 +396,10 @@ fun MonitorEditScreen(
         } else {
             MonitorCatalog.defaultPort(type, json.str("subtype"))
         }
+        if ((MonitorCatalog.usesPort(type) || type == "port") && port !in 1..65535) {
+            saveError = "Port must be between 1 and 65535."
+            return
+        }
         payload.put("port", port)
         payload.put("interval", intValues.getValue("interval"))
         payload.put("retryInterval", intValues.getValue("retryInterval"))
@@ -504,21 +513,35 @@ fun MonitorEditScreen(
                         else -> null
                     }
                 }
-                // A clone starts with no tag rows on the server, so every selected
-                // tag must be added even though its value comes from the source.
-                val tagBase = if (cloneFromId != null) emptyList() else oldTags
+                // Reconcile against the server's current tag rows. This makes a
+                // retry after a partially failed sync idempotent for new,
+                // cloned and edited monitors alike.
+                val tagBase = repository.getMonitor(id)?.let(::monitorTagsOf)
+                    ?: if (monitorId == null || cloneFromId != null) emptyList() else oldTags
                 repository.syncMonitorTags(id, tagBase, newTags)
+            } catch (e: CancellationException) {
+                saving = false
+                throw e
             } catch (e: Exception) {
                 saveError = e.message ?: "Could not save monitor"
-                return@launch
-            } finally {
                 saving = false
+                return@launch
             }
-            val id = savedId ?: return@launch
+            val id = savedId ?: run {
+                saving = false
+                return@launch
+            }
             // The monitor is already saved. A refresh failure must not keep the
             // user on this screen where a retry could repeat the whole save.
-            runCatching { repository.refreshAll() }
-                .onFailure { repository.notify("Monitor saved, but the list could not be refreshed.") }
+            // Keep `saving` set until navigation completes so the Save button
+            // cannot trigger a second concurrent save during the refresh.
+            try {
+                repository.refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                repository.notify("Monitor saved, but the list could not be refreshed.")
+            }
             onSaved(id)
         }
     }
@@ -689,10 +712,19 @@ fun MonitorEditScreen(
                     }
                     type == "docker" -> {
                         PickerField(
-                            "Docker host", current.text("docker_host"),
-                            listOf("" to "Local Docker") + dockerHosts.map { it.str("id") to it.str("name") },
+                            "Docker host",
+                            current.text("docker_host"),
+                            dockerHosts.map { it.str("id") to it.str("name") },
                             { current.set("docker_host", it) },
+                            placeholder = "Select a configured Docker host",
                         )
+                        if (dockerHosts.isEmpty()) {
+                            Text(
+                                "Add a Docker host in Settings before saving this monitor.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Field("Container", current.text("docker_container"), { current.set("docker_container", it) }, placeholder = "container-name")
                     }
                     type == "system-service" -> {
@@ -1020,6 +1052,11 @@ fun MonitorEditScreen(
                     Field("OID", current.text("snmpOid"), { current.set("snmpOid", it) }, placeholder = "1.3.6.1.2.1.1.3.0")
                     if (current.text("snmpVersion", "2c") == "3") {
                         Field("SNMPv3 username", current.text("snmpV3Username"), { current.set("snmpV3Username", it) })
+                        InfoBanner(
+                            "Uptime Kuma 2.5.5 does not persist or return the SNMPv3 username. Use v1 or v2c with that server version.",
+                            modifier = Modifier.fillMaxWidth(),
+                            tone = KumaColors.Pending,
+                        )
                     } else {
                         PasswordField(
                             "Community string",
@@ -1253,7 +1290,7 @@ fun MonitorEditScreen(
                         androidx.compose.material3.Icon(Icons.Default.Save, contentDescription = null)
                         Spacer(Modifier.width(10.dp))
                     }
-                    Text(if (monitorId == null) "Create monitor" else "Save changes")
+                    Text(if (monitorId == null && createdMonitorId == null) "Create monitor" else "Save changes")
                 }
                 if (monitorId != null) {
                     Spacer(Modifier.height(6.dp))

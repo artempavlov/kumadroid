@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -176,6 +177,8 @@ fun MonitorDetailScreen(
                     else -> line
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             pushCodeError = e.message ?: "Could not load example"
         }
@@ -201,6 +204,8 @@ fun MonitorDetailScreen(
                 screenshot = null
                 screenshotError = "Could not decode screenshot"
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             screenshot = null
             screenshotError = e.message ?: "Could not load screenshot"
@@ -220,6 +225,8 @@ fun MonitorDetailScreen(
         historyError = ""
         try {
             history = repository.getMonitorBeats(monitorId, historyHours)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             historyError = e.message ?: "Could not load heartbeats"
         } finally {
@@ -231,6 +238,8 @@ fun MonitorDetailScreen(
         chartError = ""
         try {
             chart = repository.getChartData(monitorId, chartHours)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             chartError = e.message ?: "Could not load chart"
         }

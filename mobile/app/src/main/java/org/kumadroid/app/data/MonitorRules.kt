@@ -167,30 +167,68 @@ private fun acceptedSchemes(type: String): Set<String>? = when (type) {
 }
 
 private fun isValidJson(raw: String): Boolean = try {
-    JSONTokener(raw).nextValue()
-    true
+    val tokener = JSONTokener(raw)
+    tokener.nextValue()
+    tokener.nextClean() == '\u0000'
 } catch (_: Exception) {
     false
 }
 
 private fun isValidJsonObject(raw: String): Boolean = try {
-    JSONObject(raw)
-    true
+    val tokener = JSONTokener(raw)
+    tokener.nextValue() is JSONObject && tokener.nextClean() == '\u0000'
 } catch (_: Exception) {
     false
 }
 
-internal fun isIpLiteral(value: String): Boolean {
-    if (value.contains(':')) {
-        return value.count { it == ':' } >= 2 &&
-            value.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
-    }
+internal fun isIpLiteral(value: String): Boolean = isIpv4Literal(value) || isIpv6Literal(value)
+
+private fun isIpv4Literal(value: String): Boolean {
     val parts = value.split('.')
     if (parts.size != 4) return false
     return parts.all { part ->
         part.isNotEmpty() && part.length <= 3 && part.all(Char::isDigit) &&
             (part.toIntOrNull() ?: -1) in 0..255
     }
+}
+
+private fun isIpv6Literal(value: String): Boolean {
+    if (!value.contains(':')) return false
+    if (value.any { ch ->
+            ch != ':' && ch != '.' &&
+                ch !in '0'..'9' && ch !in 'a'..'f' && ch !in 'A'..'F'
+        }
+    ) {
+        return false
+    }
+    val compressed = value.indexOf("::")
+    if (compressed >= 0 && value.indexOf("::", compressed + 2) >= 0) return false
+    val halves = if (compressed >= 0) {
+        listOf(value.substring(0, compressed), value.substring(compressed + 2))
+    } else {
+        listOf(value)
+    }
+    val groups = mutableListOf<String>()
+    for (half in halves) {
+        if (half.isEmpty()) continue
+        val pieces = half.split(':')
+        if (pieces.any { it.isEmpty() }) return false
+        groups += pieces
+    }
+    var hextets = 0
+    groups.forEachIndexed { index, group ->
+        if (index == groups.lastIndex && group.contains('.')) {
+            // An embedded IPv4 address is only allowed as the final suffix.
+            if (value.endsWith(':') || !isIpv4Literal(group)) return false
+            hextets += 2
+        } else {
+            if (group.length !in 1..4 || group.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) {
+                return false
+            }
+            hextets += 1
+        }
+    }
+    return if (compressed >= 0) hextets < 8 else hextets == 8
 }
 
 internal fun isFqdn(value: String, allowWildcard: Boolean): Boolean {

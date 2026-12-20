@@ -97,11 +97,17 @@ class MonitorRulesTest {
         val invalidBody = JSONObject(valid.toString()).put("body", "{broken")
         assertEquals("Body must be valid JSON.", validateMonitorInput(invalidBody))
 
+        val trailingBody = JSONObject(valid.toString()).put("body", "{\"ok\":true} trailing")
+        assertEquals("Body must be valid JSON.", validateMonitorInput(trailingBody))
+
         val rawBody = JSONObject(valid.toString()).put("body", "plain text").put("httpBodyEncoding", "text")
         assertNull(validateMonitorInput(rawBody))
 
         val invalidHeaders = JSONObject(valid.toString()).put("headers", "{\"X\":")
         assertEquals("Headers must be a valid JSON object.", validateMonitorInput(invalidHeaders))
+
+        val trailingHeaders = JSONObject(valid.toString()).put("headers", "{\"X\":\"1\"} trailing")
+        assertEquals("Headers must be a valid JSON object.", validateMonitorInput(trailingHeaders))
     }
 
     @Test
@@ -198,7 +204,16 @@ class MonitorRulesTest {
         assertFalse(isFqdn("*.example.com", false))
         assertTrue(isIpLiteral("192.168.1.1"))
         assertTrue(isIpLiteral("2001:db8::1"))
+        assertTrue(isIpLiteral("::"))
+        assertTrue(isIpLiteral("::ffff:192.168.1.1"))
+        assertTrue(isIpLiteral("1:2:3:4:5:6:192.168.1.1"))
         assertFalse(isIpLiteral("999.1.1.1"))
+        assertFalse(isIpLiteral(":::"))
+        assertFalse(isIpLiteral("1::2::3"))
+        assertFalse(isIpLiteral("1:2:3:4:5:6:7"))
+        assertFalse(isIpLiteral("1:2:3:4:5:6:7:8::"))
+        assertFalse(isIpLiteral("192.168.1.1::"))
+        assertFalse(isIpLiteral("12345::"))
         assertFalse(isFqdn("bad label.example", false))
         assertNotNull(MonitorCatalog.defaultPort("globalping", "dns"))
     }

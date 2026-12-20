@@ -188,9 +188,6 @@ fun ConnectingScreen(repository: KumaRepository, message: String, onEditServer: 
             }
             TextButton(onClick = onEditServer) { Text("Change server") }
         } else {
-            TextButton(onClick = { repository.connectServer(repository.serverUrl, repository.allowInsecureTls) }) {
-                Text("Retry now")
-            }
             TextButton(onClick = onEditServer) { Text("Change server") }
         }
     }

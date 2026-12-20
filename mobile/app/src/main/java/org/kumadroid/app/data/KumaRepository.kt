@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -62,8 +63,12 @@ class KumaRepository(private val context: Context) {
     private var http = buildHttpClient()
 
     @Volatile
+    private var httpInsecureTls = allowInsecureTls
+
+    @Volatile
     private var token: String? = prefs.getString("token", null)
     private var reconnectJob: Job? = null
+    private var tokenLoginJob: Job? = null
 
     @Volatile
     private var reconnectAttempts = 0
@@ -184,13 +189,15 @@ class KumaRepository(private val context: Context) {
                 val id = UUID.randomUUID().toString()
                 list += ServerProfile(id, legacyUrl, prefs.getBoolean("allowInsecure", false))
                 activeProfileId = id
-                prefs.getString("token", null)?.takeIf { it.isNotBlank() }?.let {
-                    secretStore.write("token_$id", it)
+                val legacyToken = prefs.getString("token", null)?.takeIf { it.isNotBlank() }
+                val legacyUsername = prefs.getString("username", null)?.takeIf { it.isNotBlank() }
+                val tokenSaved = legacyToken == null || secretStore.write("token_$id", legacyToken)
+                val usernameSaved = legacyUsername == null || secretStore.write("username_$id", legacyUsername)
+                if (tokenSaved && usernameSaved) {
+                    prefs.edit().remove("token").remove("username").apply()
+                } else {
+                    notify("Could not securely save the existing session credentials. Sign in again if needed.")
                 }
-                prefs.getString("username", null)?.takeIf { it.isNotBlank() }?.let {
-                    secretStore.write("username_$id", it)
-                }
-                prefs.edit().remove("token").remove("username").apply()
             }
         }
         profiles.value = list
@@ -200,6 +207,7 @@ class KumaRepository(private val context: Context) {
         persistProfiles()
         applyActiveProfile()
         http = buildHttpClient()
+        httpInsecureTls = allowInsecureTls
     }
 
     private fun applyActiveProfile() {
@@ -213,12 +221,16 @@ class KumaRepository(private val context: Context) {
 
     private fun saveTokenSecret(value: String?) {
         token = value
-        if (activeProfileId.isNotBlank()) secretStore.write("token_$activeProfileId", value)
+        if (activeProfileId.isNotBlank() && !secretStore.write("token_$activeProfileId", value)) {
+            notify("Could not save the session token securely.")
+        }
     }
 
     private fun saveUsernameSecret(value: String) {
         username.value = value
-        if (activeProfileId.isNotBlank()) secretStore.write("username_$activeProfileId", value)
+        if (activeProfileId.isNotBlank() && !secretStore.write("username_$activeProfileId", value)) {
+            notify("Could not save the account username.")
+        }
     }
 
     fun configureServer(url: String, insecure: Boolean) {
@@ -227,6 +239,7 @@ class KumaRepository(private val context: Context) {
         val selectedId = existing?.id ?: UUID.randomUUID().toString()
         val switchingProfile = selectedId != activeProfileId
         if (switchingProfile) {
+            cancelTokenLogin()
             loggedIn.value = false
             clearServerState()
         }
@@ -239,7 +252,7 @@ class KumaRepository(private val context: Context) {
         }
         activeProfileId = selectedId
         persistProfiles()
-        val tlsChanged = allowInsecureTls != insecure
+        val tlsChanged = httpInsecureTls != insecure
         applyActiveProfile()
         if (tlsChanged) resetHttpClient()
     }
@@ -247,6 +260,7 @@ class KumaRepository(private val context: Context) {
     fun switchServer(id: String) {
         val profile = profiles.value.firstOrNull { it.id == id } ?: return
         manualDisconnect = true
+        cancelTokenLogin()
         reconnectJob?.cancel()
         socket.disconnect()
         editingServerFlow.value = false
@@ -275,6 +289,7 @@ class KumaRepository(private val context: Context) {
                 activeProfileId = ""
                 persistProfiles()
                 manualDisconnect = true
+                cancelTokenLogin()
                 reconnectJob?.cancel()
                 socket.disconnect()
                 token = null
@@ -290,6 +305,7 @@ class KumaRepository(private val context: Context) {
     /** Leaves the current session UI so the user can connect or add another server. */
     fun beginServerEditing() {
         manualDisconnect = true
+        cancelTokenLogin()
         reconnectJob?.cancel()
         socket.disconnect()
         editingServerFlow.value = true
@@ -300,6 +316,9 @@ class KumaRepository(private val context: Context) {
         serverUrl = ""
         serverUrlFlow.value = ""
         allowInsecureTls = false
+        // Rebuild immediately so REST calls made while the next server is being
+        // configured never reuse a trust-all client from an insecure profile.
+        recomputeHttpClient()
         clearServerState()
         status.value = ConnectionStatus.Idle
         statusMessage.value = ""
@@ -330,6 +349,7 @@ class KumaRepository(private val context: Context) {
     private fun recomputeHttpClient() {
         val previous = http
         http = buildHttpClient()
+        httpInsecureTls = allowInsecureTls
         previous.connectionPool.evictAll()
         previous.dispatcher.executorService.shutdown()
     }
@@ -379,6 +399,7 @@ class KumaRepository(private val context: Context) {
     private fun resetHttpClient() {
         val previous = http
         http = buildHttpClient()
+        httpInsecureTls = allowInsecureTls
         previous.connectionPool.evictAll()
         previous.dispatcher.executorService.shutdown()
     }
@@ -426,6 +447,7 @@ class KumaRepository(private val context: Context) {
 
     fun disconnect() {
         manualDisconnect = true
+        cancelTokenLogin()
         reconnectJob?.cancel()
         socket.disconnect()
         status.value = ConnectionStatus.Idle
@@ -502,7 +524,16 @@ class KumaRepository(private val context: Context) {
                 if (needSetup.value) return
                 val saved = token
                 if (!saved.isNullOrBlank()) {
-                    scope.launch { tryTokenLogin(saved) }
+                    if (tokenLoginJob?.isActive != true) {
+                        val loginJob = scope.launch {
+                            try {
+                                tryTokenLogin(saved)
+                            } finally {
+                                if (tokenLoginJob === coroutineContext[Job]) tokenLoginJob = null
+                            }
+                        }
+                        tokenLoginJob = loginJob
+                    }
                 } else {
                     loggedIn.value = false
                     status.value = ConnectionStatus.LoggedOut
@@ -693,6 +724,11 @@ class KumaRepository(private val context: Context) {
         }
     }
 
+    private fun cancelTokenLogin() {
+        tokenLoginJob?.cancel()
+        tokenLoginJob = null
+    }
+
     private suspend fun tryTokenLogin(value: String) {
         try {
             val ack = socket.requestObject("loginByToken", value)
@@ -718,6 +754,7 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun login(user: String, password: String, totp: String? = null): Boolean {
+        cancelTokenLogin()
         val payload = JSONObject().put("username", user).put("password", password)
         if (!totp.isNullOrBlank()) payload.put("token", totp)
         val ack = socket.requestObject("login", payload)
@@ -745,6 +782,7 @@ class KumaRepository(private val context: Context) {
 
     suspend fun logout() {
         manualDisconnect = true
+        cancelTokenLogin()
         reconnectJob?.cancel()
         // The upstream handler acknowledges immediately. Keep a short guard so
         // a changed/older server cannot hold the logout UI forever.
@@ -764,6 +802,7 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun refreshAll() {
+        cancelTokenLogin()
         // A token login replays the full post-login snapshot: monitors,
         // maintenances, notifications, proxies, docker hosts, remote browsers,
         // API keys and status pages. With disableAuth there is no token, so a
