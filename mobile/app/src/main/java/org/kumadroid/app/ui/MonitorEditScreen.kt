@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,8 +43,15 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import org.kumadroid.app.data.KumaRepository
+import org.kumadroid.app.data.MAX_RESPONSE_BODY_LENGTH
 import org.kumadroid.app.data.MonitorCatalog
 import org.kumadroid.app.data.MonitorTag
+import org.kumadroid.app.data.PING_COUNT_MAX
+import org.kumadroid.app.data.PING_COUNT_MIN
+import org.kumadroid.app.data.PING_PACKET_SIZE_MAX
+import org.kumadroid.app.data.PING_PACKET_SIZE_MIN
+import org.kumadroid.app.data.PING_PER_REQUEST_TIMEOUT_MAX
+import org.kumadroid.app.data.PING_PER_REQUEST_TIMEOUT_MIN
 import org.kumadroid.app.data.switchMonitorType
 import org.kumadroid.app.data.validateMonitorInput
 import org.kumadroid.app.data.MonitorCatalog.draft
@@ -54,7 +62,13 @@ import org.kumadroid.app.data.numOr
 import org.kumadroid.app.data.str
 import org.kumadroid.app.data.stringList
 
-private data class IntCheck(val key: String, val label: String, val min: Int, val default: Int)
+private data class IntCheck(
+    val key: String,
+    val label: String,
+    val min: Int,
+    val default: Int,
+    val max: Int = Int.MAX_VALUE,
+)
 
 private class MonitorForm(initial: JSONObject) {
     var json by mutableStateOf(initial)
@@ -129,6 +143,11 @@ private class MonitorForm(initial: JSONObject) {
     fun snapshot(): String = json.toString()
 }
 
+private val MonitorFormSaver = Saver<MonitorForm?, String>(
+    save = { it?.snapshot().orEmpty() },
+    restore = { raw -> if (raw.isEmpty()) null else MonitorForm(JSONObject(raw)) },
+)
+
 private fun monitorTagsOf(monitor: JSONObject?): List<MonitorTag> {
     val tags = mutableListOf<MonitorTag>()
     val arr = monitor?.optJSONArray("tags") ?: JSONArray()
@@ -159,22 +178,23 @@ fun MonitorEditScreen(
     val remoteBrowsers by repository.remoteBrowsers.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    var form by remember { mutableStateOf<MonitorForm?>(null) }
+    var form by rememberSaveable(monitorId, cloneFromId, stateSaver = MonitorFormSaver) { mutableStateOf<MonitorForm?>(null) }
     var loadingError by remember { mutableStateOf("") }
     var saveError by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
-    var selectedTagIds by remember { mutableStateOf<List<Long>>(emptyList()) }
-    var tagValues by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-    var activeTouched by remember { mutableStateOf(false) }
-    var oldTags by remember { mutableStateOf<List<MonitorTag>>(emptyList()) }
+    var selectedTagIds by rememberSaveable(stateSaver = LongListSaver) { mutableStateOf<List<Long>>(emptyList()) }
+    var tagValues by rememberSaveable(stateSaver = TagValuesSaver) { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    var activeTouched by rememberSaveable { mutableStateOf(false) }
+    var oldTags by rememberSaveable(stateSaver = MonitorTagListSaver) { mutableStateOf<List<MonitorTag>>(emptyList()) }
     var createdMonitorId by rememberSaveable { mutableStateOf<Long?>(null) }
     var gameOptions by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var pm2Options by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var initialSnapshot by remember { mutableStateOf<String?>(null) }
+    var initialSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var showDiscard by remember { mutableStateOf(false) }
     var pendingType by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(monitorId, cloneFromId) {
+        if (form != null) return@LaunchedEffect
         try {
             val requestedId = monitorId ?: cloneFromId
             val existing = requestedId?.let { repository.getMonitor(it) }
@@ -352,6 +372,10 @@ fun MonitorEditScreen(
                 return true
             }
             val raw = json.str(key).trim()
+            if (raw.isEmpty()) {
+                intValues[key] = default
+                return true
+            }
             val value = raw.toIntOrNull()
             if (value == null || value < min || value > max) {
                 saveError = "$label must be a whole number between $min and $max."
@@ -365,20 +389,41 @@ fun MonitorEditScreen(
             IntCheck("retryInterval", "Retry interval", 1, 60),
             IntCheck("resendInterval", "Resend interval", 0, 0),
             IntCheck("maxretries", "Max retries", 0, 0),
-            IntCheck("timeout", "Timeout", 1, MonitorCatalog.defaultTimeout(type)),
             IntCheck("maxredirects", "Max redirects", 0, 10),
-            IntCheck("responseMaxLength", "Response max length", 0, 1024),
-            IntCheck("screenshot_delay", "Screenshot delay", 0, 0),
-            IntCheck("packetSize", "Packet size", 1, 56),
-            IntCheck("ping_count", "Ping count", 1, 3),
-            IntCheck("ping_per_request_timeout", "Per-request timeout", 0, 2),
+            IntCheck("responseMaxLength", "Response max length", 0, 1024, MAX_RESPONSE_BODY_LENGTH),
+            IntCheck("packetSize", "Packet size", PING_PACKET_SIZE_MIN, 56, PING_PACKET_SIZE_MAX),
+            IntCheck("ping_count", "Ping count", PING_COUNT_MIN, 3, PING_COUNT_MAX),
+            IntCheck("ping_per_request_timeout", "Per-request timeout", PING_PER_REQUEST_TIMEOUT_MIN, 2, PING_PER_REQUEST_TIMEOUT_MAX),
             IntCheck("ntpStratumThreshold", "NTP stratum threshold", 0, 5),
             IntCheck("ntpTimeOffsetThreshold", "NTP time offset threshold", 0, 1000),
             IntCheck("ntpRootDispersionThreshold", "NTP root dispersion threshold", 0, 500),
         )
         for (check in intChecks) {
-            if (!checkInt(check.key, check.label, check.min, check.default)) return
+            if (!checkInt(check.key, check.label, check.min, check.default, check.max)) return
         }
+        // Non-ping monitors accept fractional seconds and 0. Ping rounds its
+        // global deadline to a whole number and has its own limits.
+        val numberValues = mutableMapOf<String, Number>()
+        fun checkNumber(key: String, label: String, min: Double, default: Double): Boolean {
+            if (!json.has(key) || json.isNull(key)) {
+                numberValues[key] = default
+                return true
+            }
+            val raw = json.str(key).trim()
+            if (raw.isEmpty()) {
+                numberValues[key] = default
+                return true
+            }
+            val value = raw.toDoubleOrNull()
+            if (value == null || !value.isFinite() || value < min) {
+                saveError = "$label must be a number of at least $min."
+                return false
+            }
+            numberValues[key] = value
+            return true
+        }
+        if (!checkNumber("timeout", "Timeout", 0.0, MonitorCatalog.defaultTimeout(type).toDouble())) return
+        if (!checkNumber("screenshot_delay", "Screenshot delay", 0.0, 0.0)) return
         if (json.has("acceptedStatusCodesText")) {
             payload.put("accepted_statuscodes", parseCsvArray(json.str("acceptedStatusCodesText")))
         }
@@ -404,10 +449,19 @@ fun MonitorEditScreen(
         payload.put("retryInterval", intValues.getValue("retryInterval"))
         payload.put("resendInterval", intValues.getValue("resendInterval"))
         payload.put("maxretries", intValues.getValue("maxretries"))
-        payload.put("timeout", intValues.getValue("timeout"))
+        val timeoutValue = numberValues.getValue("timeout").toDouble()
+        payload.put(
+            "timeout",
+            if (type == "ping") kotlin.math.round(timeoutValue).toInt()
+            else if (timeoutValue % 1.0 == 0.0) timeoutValue.toInt() else timeoutValue,
+        )
         payload.put("maxredirects", intValues.getValue("maxredirects"))
         payload.put("responseMaxLength", intValues.getValue("responseMaxLength"))
-        payload.put("screenshot_delay", intValues.getValue("screenshot_delay"))
+        val delayValue = numberValues.getValue("screenshot_delay").toDouble()
+        payload.put(
+            "screenshot_delay",
+            if (delayValue % 1.0 == 0.0) delayValue.toInt() else delayValue,
+        )
         payload.put("packetSize", intValues.getValue("packetSize"))
         payload.put("ping_count", intValues.getValue("ping_count"))
         payload.put("ping_per_request_timeout", intValues.getValue("ping_per_request_timeout"))
@@ -914,8 +968,8 @@ fun MonitorEditScreen(
                     if (type == "real-browser") {
                         Field(
                             "Screenshot delay (ms)", current.text("screenshot_delay"),
-                            { current.set("screenshot_delay", it.filter(Char::isDigit)) },
-                            keyboardType = KeyboardType.Number,
+                            { current.set("screenshot_delay", it.filter { ch -> ch.isDigit() || ch == '.' }) },
+                            keyboardType = KeyboardType.Decimal,
                         )
                         PickerField(
                             "Remote browser", current.text("remote_browser"),
@@ -937,6 +991,15 @@ fun MonitorEditScreen(
                     if (type == "grpc-keyword") {
                         Field("Service name", current.text("grpcServiceName"), { current.set("grpcServiceName", it) })
                         Field("Method", current.text("grpcMethod"), { current.set("grpcMethod", it) })
+                        Field(
+                            "Metadata",
+                            current.text("grpcMetadata"),
+                            { current.set("grpcMetadata", it) },
+                            singleLine = false,
+                            minLines = 2,
+                            maxLines = 6,
+                            supporting = "JSON object of request metadata headers.",
+                        )
                         SwitchRow("Enable TLS", current.bool("grpcEnableTls"), { current.set("grpcEnableTls", it) })
                         Field(
                             "Proto file",
@@ -1184,10 +1247,10 @@ fun MonitorEditScreen(
         if (type == "ping") {
             item {
                 FormSection("Ping") {
-                    Field("Packet size", current.text("packetSize"), { current.set("packetSize", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number)
-                    Field("Ping count", current.text("ping_count"), { current.set("ping_count", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number)
+                    Field("Packet size", current.text("packetSize"), { current.set("packetSize", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number, supporting = "1-65500 bytes.")
+                    Field("Ping count", current.text("ping_count"), { current.set("ping_count", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number, supporting = "1-100 echo requests.")
                     SwitchRow("Numeric output", current.bool("ping_numeric"), { current.set("ping_numeric", it) })
-                    Field("Per-request timeout (s)", current.text("ping_per_request_timeout"), { current.set("ping_per_request_timeout", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number)
+                    Field("Per-request timeout (s)", current.text("ping_per_request_timeout"), { current.set("ping_per_request_timeout", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number, supporting = "1-60 seconds.")
                 }
             }
         }
@@ -1214,14 +1277,23 @@ fun MonitorEditScreen(
                 Field("Retry interval (s)", current.text("retryInterval"), { current.set("retryInterval", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number)
                 Field("Resend interval (s)", current.text("resendInterval"), { current.set("resendInterval", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number)
                 Field("Max retries", current.text("maxretries"), { current.set("maxretries", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number)
-                Field("Timeout (s)", current.text("timeout"), { current.set("timeout", it.filter(Char::isDigit)) }, keyboardType = KeyboardType.Number)
+                Field(
+                    "Timeout (s)", current.text("timeout"),
+                    { current.set("timeout", it.filter { ch -> ch.isDigit() || (type != "ping" && ch == '.') }) },
+                    keyboardType = KeyboardType.Decimal,
+                    supporting = if (type == "ping") "Rounded to whole seconds (1-300)." else "Decimals are supported; 0 disables the timeout.",
+                )
                 SwitchRow("Retry only on status code failure", current.bool("retryOnlyOnStatusCodeFailure"), { current.set("retryOnlyOnStatusCodeFailure", it) })
                 SwitchRow("Invert monitor status", current.bool("upsideDown"), { current.set("upsideDown", it) })
                 if (type == "http" || type == "keyword" || type == "json-query" || type == "real-browser" || type == "websocket-upgrade") {
                     Field(
                         "Accepted status codes", statusCodeText,
                         { current.setRawText("acceptedStatusCodesText", it) },
-                        supporting = "Comma-separated codes or ranges, for example 200-299, 301",
+                        supporting = if (type == "websocket-upgrade") {
+                            "Comma-separated WebSocket close codes or ranges, for example 1000, 1001-1015"
+                        } else {
+                            "Comma-separated HTTP codes or ranges, for example 200-299, 301"
+                        },
                     )
                     SwitchRow("Save response", current.bool("saveResponse"), { current.set("saveResponse", it) })
                     SwitchRow("Save error response", current.bool("saveErrorResponse", true), { current.set("saveErrorResponse", it) })

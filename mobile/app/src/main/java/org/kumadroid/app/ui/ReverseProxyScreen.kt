@@ -129,16 +129,11 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
 
     fun requestStop() {
         if (busy) return
-        val loaded = repository.settings.value
-        if (loaded != null) {
-            stopDisabledAuth = loaded.bool("disableAuth")
-            password = ""
-            askPassword = true
-            return
-        }
         busy = true
         error = ""
         settingsLoadError = ""
+        // Always read fresh settings: disableAuth may have changed since the
+        // screen loaded, and the stop RPC needs the correct password policy.
         scope.launch {
             val loadedSettings = try {
                 repository.loadSettings()

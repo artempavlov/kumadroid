@@ -192,8 +192,8 @@ class UiHelpersTest {
         assertFalse(isValidApiKeyExpiry("2027-12-31"))
         assertFalse(isValidApiKeyExpiry("2027-02-30 10:00"))
         assertFalse(isValidApiKeyExpiry("2027-12-31 25:00"))
-        assertEquals("2027-12-31 18:30:00", formatApiKeyExpiryForServer("2027-12-31 18:30"))
-        assertEquals("2027-12-31 18:30:15", formatApiKeyExpiryForServer(" 2027-12-31 18:30:15 "))
+        assertNull(formatApiKeyExpiryForServer("2027-12-31 18:30"))
+        assertNull(formatApiKeyExpiryForServer(" 2027-12-31 18:30:15 "))
         assertNull(formatApiKeyExpiryForServer(""))
         assertEquals(
             "2028-01-01 00:30:00",
@@ -228,11 +228,11 @@ class UiHelpersTest {
         assertEquals("Certificate expires in 30 days", healthy.message)
         assertTrue(healthy.good)
 
-        val expiringToday = certificateExpiryStatus(
-            JSONObject().put("certExpiryDaysRemaining", 0).put("validCert", true),
-        )!!
-        assertEquals("Certificate expires today", expiringToday.message)
-        assertFalse(expiringToday.good)
+        assertNull(
+            certificateExpiryStatus(
+                JSONObject().put("certExpiryDaysRemaining", 0).put("validCert", true),
+            ),
+        )
 
         val invalid = certificateExpiryStatus(
             JSONObject().put("certExpiryDaysRemaining", 30).put("validCert", false),

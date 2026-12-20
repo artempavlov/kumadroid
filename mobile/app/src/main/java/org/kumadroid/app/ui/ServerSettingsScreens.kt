@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,20 +70,21 @@ private fun formatBytes(bytes: Long): String = when {
 fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val statusPages by repository.statusPages.collectAsStateWithLifecycle()
-    var settings by remember { mutableStateOf<JSONObject?>(null) }
-    var loadedSettings by remember { mutableStateOf<JSONObject?>(null) }
-    var reloadKey by remember { mutableStateOf(0) }
-    var error by remember { mutableStateOf("") }
+    var settings by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
+    var loadedSettings by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
+    var reloadKey by rememberSaveable { mutableStateOf(0) }
+    var error by rememberSaveable { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var testingChrome by remember { mutableStateOf(false) }
     var chromeResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
-    var tlsDays by remember { mutableStateOf("7, 14, 21") }
-    var domainDays by remember { mutableStateOf("7, 14, 21") }
-    var retentionDays by remember { mutableStateOf("180") }
-    var authWasDisabled by remember { mutableStateOf(false) }
+    var tlsDays by rememberSaveable { mutableStateOf("7, 14, 21") }
+    var domainDays by rememberSaveable { mutableStateOf("7, 14, 21") }
+    var retentionDays by rememberSaveable { mutableStateOf("180") }
+    var authWasDisabled by rememberSaveable { mutableStateOf(false) }
     var currentPassword by remember { mutableStateOf("") }
 
     LaunchedEffect(reloadKey) {
+        if (settings != null) return@LaunchedEffect
         error = ""
         try {
             val loaded = repository.getSettings()
@@ -659,15 +661,11 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
 fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val serverInfo by repository.serverInfo.collectAsStateWithLifecycle()
-    var settings by remember { mutableStateOf<JSONObject?>(null) }
-    var retention by remember { mutableStateOf("180") }
     var databaseSize by remember { mutableStateOf<Long?>(null) }
-    var error by remember { mutableStateOf("") }
     var sizeError by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
-    val retentionValue = retention.toIntOrNull()
-    val retentionValid = retentionValue != null && retentionValue >= 0
 
     fun loadSize() {
         scope.launch {
@@ -684,63 +682,13 @@ fun DataSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
-        try {
-            val loaded = repository.getSettings()
-            settings = loaded
-            retention = loaded.optInt("keepDataPeriodDays", 180).toString()
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = e.message ?: "Could not load settings"
-        }
         loadSize()
     }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { TopBar("Data", subtitle = "Retention and maintenance", onBack = onBack) }
+        item { TopBar("Data", subtitle = "Storage and statistics", onBack = onBack) }
         if (error.isNotBlank()) item { InfoBanner(error, Modifier.fillMaxWidth(), KumaColors.Down) }
         if (sizeError.isNotBlank()) item { InfoBanner(sizeError, Modifier.fillMaxWidth(), KumaColors.Down) }
-        item {
-            FormSection("Data retention") {
-                Field(
-                    "Keep data for (days)", retention,
-                    { retention = it.filter(Char::isDigit) },
-                    supporting = if (retention.isNotBlank() && !retentionValid) {
-                        "Enter 0 or a positive number of days."
-                    } else {
-                        "0 keeps all data forever."
-                    },
-                    keyboardType = KeyboardType.Number,
-                    isError = retention.isNotBlank() && !retentionValid,
-                )
-                Button(
-                    enabled = settings != null && retentionValid && !busy,
-                    onClick = {
-                        if (!busy) {
-                            busy = true
-                            error = ""
-                            scope.launch {
-                                try {
-                                    val latest = repository.getSettings()
-                                    val next = JSONObject(latest.toString())
-                                    next.put("keepDataPeriodDays", retentionValue ?: 0)
-                                    repository.setSettings(next)
-                                    settings = next
-                                    repository.notify("Retention updated.")
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Could not save retention"
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (busy) "Saving…" else "Save retention") }
-            }
-        }
         item {
             FormSection("Database") {
                 InfoRow("Database size", databaseSize?.let(::formatBytes) ?: "—")

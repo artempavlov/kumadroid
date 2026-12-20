@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,12 +59,13 @@ fun StatusPagesScreen(
 ) {
     val pages by repository.statusPages.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var showAdd by remember { mutableStateOf(false) }
-    var deleteTarget by remember { mutableStateOf<StatusPage?>(null) }
-    var deleting by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-    var dialogError by remember { mutableStateOf("") }
+    var showAdd by rememberSaveable { mutableStateOf(false) }
+    var deleteTargetSlug by rememberSaveable { mutableStateOf<String?>(null) }
+    val deleteTarget = deleteTargetSlug?.let { slug -> pages.firstOrNull { it.slug == slug } }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    var busy by rememberSaveable { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf("") }
+    var dialogError by rememberSaveable { mutableStateOf("") }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
@@ -93,7 +95,7 @@ fun StatusPagesScreen(
                 onOpen = { onOpen(page.slug) },
                 onPreview = { onPreview(page.slug) },
                 onIncidents = { onIncidents(page.slug) },
-                onDelete = { deleteTarget = page },
+                onDelete = { deleteTargetSlug = page.slug },
             )
         }
     }
@@ -133,7 +135,7 @@ fun StatusPagesScreen(
             message = "\"${page.title}\" and its groups and incidents will be deleted. This cannot be undone.",
             confirmLabel = "Delete",
             destructive = true,
-            onDismiss = { deleteTarget = null },
+            onDismiss = { deleteTargetSlug = null },
             onConfirm = {
                 if (!deleting) {
                     deleting = true
@@ -255,9 +257,9 @@ private fun AddStatusPageDialog(
     onClearError: () -> Unit,
     onAdd: (String, String) -> Unit,
 ) {
-    var title by remember { mutableStateOf("") }
-    var slug by remember { mutableStateOf("") }
-    var slugEdited by remember { mutableStateOf(false) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var slug by rememberSaveable { mutableStateOf("") }
+    var slugEdited by rememberSaveable { mutableStateOf(false) }
     val slugValid = statusPageSlugPattern.matches(slug)
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },

@@ -56,12 +56,16 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val dateTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
-private val displayFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+private val dateTimeSecondsFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")
+private val dateTimeOffsetFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mmXXX")
+private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 private val maintenanceStrategies = listOf(
     "manual" to "Manual",
@@ -73,7 +77,7 @@ private val maintenanceStrategies = listOf(
 )
 
 private fun defaultMaintenance(): JSONObject {
-    val now = LocalDateTime.now().withSecond(0).withNano(0)
+    val now = OffsetDateTime.now().withSecond(0).withNano(0)
     val later = now.plusHours(1)
     return JSONObject()
         .put("title", "")
@@ -83,7 +87,7 @@ private fun defaultMaintenance(): JSONObject {
         .put("cron", "30 3 * * *")
         .put("durationMinutes", 60)
         .put("intervalDay", 1)
-        .put("dateRange", JSONArray().put(now.format(dateTimeFormat)).put(later.format(dateTimeFormat)))
+        .put("dateRange", JSONArray().put(now.format(dateTimeOffsetFormat)).put(later.format(dateTimeOffsetFormat)))
         .put(
             "timeRange",
             JSONArray()
@@ -95,9 +99,10 @@ private fun defaultMaintenance(): JSONObject {
         .put("timezoneOption", "SAME_AS_SERVER")
 }
 
-private fun normalizeDate(value: String?): String {
+/** Keeps every second/fraction/offset the server stored; only normalizes the separator. */
+internal fun normalizeDate(value: String?): String {
     if (value.isNullOrBlank() || value == "null") return ""
-    return value.replace(" ", "T").take(16)
+    return value.trim().replace(' ', 'T')
 }
 
 private fun arrayString(array: JSONArray?, index: Int): String? {
@@ -106,11 +111,84 @@ private fun arrayString(array: JSONArray?, index: Int): String? {
     return value as? String ?: value.toString()
 }
 
-private fun parseTime(value: String?): JSONObject {
-    val parts = (value ?: "02:00").split(":")
-    return JSONObject()
-        .put("hours", parts.getOrNull(0)?.toIntOrNull() ?: 2)
-        .put("minutes", parts.getOrNull(1)?.toIntOrNull() ?: 0)
+/** Strict HH:mm parser. Invalid/empty values are rejected instead of defaulting to 02:00. */
+internal fun parseTime(value: String?): JSONObject? {
+    val text = value?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    val parts = text.split(":")
+    if (parts.size != 2) return null
+    val hours = parts[0].toIntOrNull() ?: return null
+    val minutes = parts[1].toIntOrNull() ?: return null
+    if (hours !in 0..23 || minutes !in 0..59 || parts[0].length !in 1..2 || parts[1].length != 2) return null
+    return JSONObject().put("hours", hours).put("minutes", minutes)
+}
+
+private val fractionDigitsPattern = Regex("T\\d{2}:\\d{2}:\\d{2}\\.(\\d{1,9})")
+
+internal fun hasSeconds(value: String): Boolean =
+    Regex("T\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?").containsMatchIn(normalizeDate(value))
+
+private fun parseLiteralDateTime(value: String): LocalDateTime? {
+    val normalized = normalizeDate(value)
+    if (normalized.isEmpty()) return null
+    return runCatching { LocalDateTime.parse(normalized, DateTimeFormatter.ISO_LOCAL_DATE_TIME) }.getOrNull()
+        ?: runCatching { OffsetDateTime.parse(normalized).toLocalDateTime() }.getOrNull()
+        ?: runCatching { Instant.parse(normalized).atOffset(ZoneOffset.UTC).toLocalDateTime() }.getOrNull()
+}
+
+private fun offsetSuffix(value: String): String {
+    val normalized = normalizeDate(value)
+    if (normalized.isEmpty()) return ""
+    val offset = runCatching { OffsetDateTime.parse(normalized).offset }.getOrNull()
+        ?: return ""
+    return offset.id
+}
+
+/** Replaces the date/time fields while keeping the original precision and offset. */
+internal fun formatLikeTemplate(template: String, local: LocalDateTime): String {
+    val normalized = normalizeDate(template)
+    val keepSeconds = hasSeconds(normalized)
+    val parsedTemplate = parseLiteralDateTime(normalized)
+    val fractionalDigits = fractionDigitsPattern.find(normalized)?.groupValues?.get(1)
+    val base = when {
+        fractionalDigits != null -> {
+            val nanos = parsedTemplate?.nano ?: 0
+            local.withSecond(parsedTemplate?.second ?: local.second).withNano(nanos)
+        }
+        keepSeconds -> local.withSecond(parsedTemplate?.second ?: local.second).withNano(0)
+        else -> local.withSecond(0).withNano(0)
+    }
+    val formatter = when {
+        fractionalDigits != null -> DateTimeFormatter.ofPattern(
+            "yyyy-MM-dd'T'HH:mm:ss." + "S".repeat(fractionalDigits.length),
+        )
+        keepSeconds -> dateTimeSecondsFormat
+        else -> dateTimeFormat
+    }
+    return base.format(formatter) + offsetSuffix(normalized)
+}
+
+internal fun parseTimeValue(value: String?): LocalTime? {
+    val parsed = parseTime(value) ?: return null
+    return LocalTime.of(parsed.optInt("hours"), parsed.optInt("minutes"))
+}
+
+/** Formats a wall-clock value with an explicit offset for the given zone at that instant. */
+internal fun formatWithZoneOffset(local: LocalDateTime, zone: ZoneId): String =
+    local.withSecond(0).withNano(0).atZone(zone).format(dateTimeOffsetFormat)
+
+internal fun parseMaintenanceDate(raw: String, zone: ZoneId?): Pair<OffsetDateTime?, String?> {
+    val value = normalizeDate(raw)
+    if (value.isEmpty()) return null to null
+    val explicit = runCatching { OffsetDateTime.parse(value) }.getOrNull()
+        ?: runCatching { Instant.parse(value).atOffset(ZoneOffset.UTC) }.getOrNull()
+    if (explicit != null) return explicit to null
+    val local = runCatching { LocalDateTime.parse(value, DateTimeFormatter.ISO_LOCAL_DATE_TIME) }.getOrNull()
+        ?: return null to "Use an ISO date such as 2026-11-19T09:00, with seconds/offset if needed"
+    if (zone == null) {
+        return null to "Server timezone is not available for a date without an offset. Add an explicit offset such as +03:00."
+    }
+    return local.atZone(zone).toOffsetDateTime() to null
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -123,34 +201,35 @@ fun MaintenanceEditScreen(
 ) {
     val monitors by repository.monitors.collectAsStateWithLifecycle()
     val statusPages by repository.statusPages.collectAsStateWithLifecycle()
+    val serverInfo by repository.serverInfo.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var draft by remember { mutableStateOf<JSONObject?>(null) }
+    var draft by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
     var savedId by rememberSaveable { mutableStateOf(maintenanceId?.takeIf { it > 0 }) }
     var loading by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var strategy by remember { mutableStateOf("single") }
-    var active by remember { mutableStateOf(true) }
-    var cron by remember { mutableStateOf("30 3 * * *") }
-    var duration by remember { mutableStateOf("60") }
-    var intervalDay by remember { mutableStateOf("1") }
-    var timezone by remember { mutableStateOf("SAME_AS_SERVER") }
-    var dateStart by remember { mutableStateOf("") }
-    var dateEnd by remember { mutableStateOf("") }
-    var timeStart by remember { mutableStateOf("02:00") }
-    var timeEnd by remember { mutableStateOf("03:00") }
-    var weekdays by remember { mutableStateOf<Set<Int>>(emptySet()) }
-    var daysOfMonth by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var selectedMonitors by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var selectedPages by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var allPages by remember { mutableStateOf(false) }
-    var showMonitorPicker by remember { mutableStateOf(false) }
-    var showPagePicker by remember { mutableStateOf(false) }
-    var dateTarget by remember { mutableStateOf<String?>(null) }
-    var timeTarget by remember { mutableStateOf<String?>(null) }
-    var initialSnapshot by remember { mutableStateOf<String?>(null) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var description by rememberSaveable { mutableStateOf("") }
+    var strategy by rememberSaveable { mutableStateOf("single") }
+    var active by rememberSaveable { mutableStateOf(true) }
+    var cron by rememberSaveable { mutableStateOf("30 3 * * *") }
+    var duration by rememberSaveable { mutableStateOf("60") }
+    var intervalDay by rememberSaveable { mutableStateOf("1") }
+    var timezone by rememberSaveable { mutableStateOf("SAME_AS_SERVER") }
+    var dateStart by rememberSaveable { mutableStateOf("") }
+    var dateEnd by rememberSaveable { mutableStateOf("") }
+    var timeStart by rememberSaveable { mutableStateOf("02:00") }
+    var timeEnd by rememberSaveable { mutableStateOf("03:00") }
+    var weekdays by rememberSaveable(stateSaver = IntSetSaver) { mutableStateOf<Set<Int>>(emptySet()) }
+    var daysOfMonth by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedMonitors by rememberSaveable(stateSaver = LongSetSaver) { mutableStateOf<Set<Long>>(emptySet()) }
+    var selectedPages by rememberSaveable(stateSaver = LongSetSaver) { mutableStateOf<Set<Long>>(emptySet()) }
+    var allPages by rememberSaveable { mutableStateOf(false) }
+    var showMonitorPicker by rememberSaveable { mutableStateOf(false) }
+    var showPagePicker by rememberSaveable { mutableStateOf(false) }
+    var dateTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var timeTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var initialSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var showDiscard by remember { mutableStateOf(false) }
 
     fun stateKey(): String = listOf(
@@ -174,6 +253,16 @@ fun MaintenanceEditScreen(
     ).joinToString("|")
 
     val dirty = initialSnapshot != null && stateKey() != initialSnapshot
+    val timezoneText = timezone.trim().ifBlank { "SAME_AS_SERVER" }
+    val pickerZone: ZoneId = run {
+        val configured = if (timezoneText == "SAME_AS_SERVER") serverInfo?.timezone else timezoneText
+        configured?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            ?: ZoneId.systemDefault()
+    }
+    val unsupportedDays = daysOfMonth.filter { token ->
+        token.toIntOrNull()?.let { it !in 1..31 } ?: (token !in setOf("lastDay1", "lastDay2", "lastDay3", "lastDay4"))
+    }
+    val legacyDays = daysOfMonth.filter { it.startsWith("lastDay") && it != "lastDay1" }
 
     fun attemptBack() {
         if (saving) return
@@ -185,6 +274,10 @@ fun MaintenanceEditScreen(
     }
 
     LaunchedEffect(maintenanceId, cloneFromId) {
+        if (initialSnapshot != null) {
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         try {
             val sourceId = if (maintenanceId != null && maintenanceId > 0) maintenanceId else cloneFromId
@@ -248,12 +341,9 @@ fun MaintenanceEditScreen(
             daysOfMonth = (0 until dm.length()).mapNotNull { i ->
                 when (val v = dm.opt(i)) {
                     null, JSONObject.NULL -> null
-                    is Number -> v.toInt().takeIf { it in 1..31 }?.toString()
-                    is String -> v.trim().takeIf {
-                        it.isNotBlank() && it != "null" &&
-                            (it.toIntOrNull()?.let { day -> day in 1..31 } ?: (it == "lastDay1"))
-                    }
-                    else -> null
+                    is Number -> v.toLong().toString()
+                    is String -> v.trim().takeIf { it.isNotBlank() && it != "null" }
+                    else -> v.toString().trim().takeIf { it.isNotBlank() && it != "null" }
                 }
             }.toSet()
             selectedMonitors = loadedMonitors
@@ -287,7 +377,14 @@ fun MaintenanceEditScreen(
             "dateRange",
             JSONArray().put(dateStart.ifBlank { JSONObject.NULL }).put(dateEnd.ifBlank { JSONObject.NULL }),
         )
-        obj.put("timeRange", JSONArray().put(parseTime(timeStart)).put(parseTime(timeEnd)))
+        val parsedTimeStart = parseTime(timeStart)
+        val parsedTimeEnd = parseTime(timeEnd)
+        if (parsedTimeStart != null && parsedTimeEnd != null) {
+            obj.put(
+                "timeRange",
+                JSONArray().put(parsedTimeStart).put(parsedTimeEnd),
+            )
+        }
         obj.put("weekdays", JSONArray().apply { weekdays.sorted().forEach { put(it) } })
         obj.put(
             "daysOfMonth",
@@ -312,22 +409,31 @@ fun MaintenanceEditScreen(
             error = "Select at least one monitor or status page"
             return
         }
-        fun validTime(value: String): Boolean {
-            val parts = value.trim().split(":")
-            if (parts.size != 2) return false
-            val hours = parts[0].toIntOrNull() ?: return false
-            val minutes = parts[1].toIntOrNull() ?: return false
-            return hours in 0..23 && minutes in 0..59
+        val timezoneValue = timezone.trim().ifBlank { "SAME_AS_SERVER" }
+        val effectiveZone: ZoneId? = if (timezoneValue == "SAME_AS_SERVER") {
+            serverInfo?.timezone?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+        } else {
+            runCatching { ZoneId.of(timezoneValue) }.getOrNull()
+        }
+        if (timezoneValue != "SAME_AS_SERVER" && effectiveZone == null) {
+            error = "Use a valid IANA timezone, UTC, or SAME_AS_SERVER"
+            return
         }
         // A single window needs both effective dates. Cron and recurring
-        // windows may leave either or both dates blank, but any date that is
-        // supplied must use the expected format and a valid order.
-        val startResult = runCatching { LocalDateTime.parse(dateStart, dateTimeFormat) }
-        val endResult = runCatching { LocalDateTime.parse(dateEnd, dateTimeFormat) }
-        val start = if (dateStart.isBlank()) null else startResult.getOrNull()
-        val end = if (dateEnd.isBlank()) null else endResult.getOrNull()
-        if ((dateStart.isNotBlank() && start == null) || (dateEnd.isNotBlank() && end == null)) {
-            error = "Use date format yyyy-MM-ddTHH:mm in the effective date range"
+        // windows may leave either or both dates blank, but any supplied
+        // date must parse, and naive dates are interpreted in the
+        // maintenance timezone (or the server timezone for SAME_AS_SERVER).
+        val startParsed = parseMaintenanceDate(dateStart, effectiveZone)
+        val endParsed = parseMaintenanceDate(dateEnd, effectiveZone)
+        val start = startParsed.first
+        val end = endParsed.first
+        if (dateStart.isNotBlank() && start == null) {
+            error = "Start date: ${startParsed.second ?: "Use an ISO date such as 2026-11-19T09:00"}"
+            return
+        }
+        if (dateEnd.isNotBlank() && end == null) {
+            error = "End date: ${endParsed.second ?: "Use an ISO date such as 2026-11-19T10:00"}"
             return
         }
         if (strategy == "single" && (start == null || end == null)) {
@@ -338,16 +444,15 @@ fun MaintenanceEditScreen(
             error = "End must be after start"
             return
         }
-        val timezoneValue = timezone.trim().ifBlank { "SAME_AS_SERVER" }
-        if (timezoneValue != "SAME_AS_SERVER") {
-            try {
-                java.time.ZoneId.of(timezoneValue)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                error = "Use a valid IANA timezone, UTC, or SAME_AS_SERVER"
-                return
-            }
+        val startTime = parseTimeValue(timeStart)
+        val endTime = parseTimeValue(timeEnd)
+        if ((timeStart.isNotBlank() && startTime == null) || (timeEnd.isNotBlank() && endTime == null)) {
+            error = "Use HH:mm for the daily time window"
+            return
+        }
+        if (timeStart.isBlank() != timeEnd.isBlank()) {
+            error = "Enter both start and end daily times, or leave both empty"
+            return
         }
         when (strategy) {
             "cron" -> {
@@ -378,9 +483,16 @@ fun MaintenanceEditScreen(
                     error = "Select at least one day of the month"
                     return
                 }
+                val invalidDays = daysOfMonth.filter { token ->
+                    token.toIntOrNull()?.let { it !in 1..31 } ?: (token !in setOf("lastDay1", "lastDay2", "lastDay3", "lastDay4"))
+                }
+                if (invalidDays.isNotEmpty()) {
+                    error = "Invalid day of month: ${invalidDays.sorted().joinToString(", ")}"
+                    return
+                }
             }
         }
-        if (strategy.startsWith("recurring-") && (!validTime(timeStart) || !validTime(timeEnd))) {
+        if (strategy.startsWith("recurring-") && (startTime == null || endTime == null)) {
             error = "Use HH:mm for the daily time window"
             return
         }
@@ -479,6 +591,21 @@ fun MaintenanceEditScreen(
                                 ChipButton("Last", "lastDay1" in daysOfMonth) {
                                     daysOfMonth = if ("lastDay1" in daysOfMonth) daysOfMonth - "lastDay1" else daysOfMonth + "lastDay1"
                                 }
+                                legacyDays.sorted().forEach { token ->
+                                    ChipButton(token, true) { daysOfMonth = daysOfMonth - token }
+                                }
+                            }
+                            if (legacyDays.isNotEmpty()) {
+                                InfoBanner(
+                                    "This window keeps legacy values (${legacyDays.sorted().joinToString(", ")}) unchanged. Uptime Kuma 2.5.5 only schedules lastDay1; remove the legacy values to choose the supported last-week day.",
+                                    tone = KumaColors.Pending,
+                                )
+                            }
+                            if (unsupportedDays.isNotEmpty()) {
+                                InfoBanner(
+                                    "Unrecognized days must be removed before saving: ${unsupportedDays.sorted().joinToString(", ")}",
+                                    tone = KumaColors.Down,
+                                )
                             }
                         }
                         if (strategy == "recurring-interval" || strategy == "recurring-weekday" || strategy == "recurring-day-of-month") {
@@ -501,11 +628,16 @@ fun MaintenanceEditScreen(
                                     },
                                 )
                             }
+                            Text(
+                                "Daily times use the maintenance timezone. Naive effective dates use the same timezone; append an offset to store an exact instant.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         if (strategy != "manual") {
                             Text("Effective date range", style = MaterialTheme.typography.labelMedium)
                             Field(
-                                "Start", dateStart, { dateStart = it }, placeholder = "2026-11-19T09:00",
+                                "Start", dateStart, { dateStart = it }, placeholder = "2026-11-19T09:00+03:00",
                                 trailing = {
                                     Row {
                                         IconButton(onClick = { dateTarget = "start" }) {
@@ -518,7 +650,7 @@ fun MaintenanceEditScreen(
                                 },
                             )
                             Field(
-                                "End", dateEnd, { dateEnd = it }, placeholder = "2026-11-19T10:00",
+                                "End", dateEnd, { dateEnd = it }, placeholder = "2026-11-19T10:00+03:00",
                                 trailing = {
                                     Row {
                                         IconButton(onClick = { dateTarget = "end" }) {
@@ -530,20 +662,32 @@ fun MaintenanceEditScreen(
                                     }
                                 },
                             )
+                            Text(
+                                "Naive dates are interpreted in the maintenance timezone; explicit offsets are exact.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         if (strategy == "single") {
-                            val selectedRange = run {
-                                val start = runCatching { LocalDateTime.parse(dateStart, dateTimeFormat) }.getOrNull()
-                                val end = runCatching { LocalDateTime.parse(dateEnd, dateTimeFormat) }.getOrNull()
-                                if (start != null && end != null) {
-                                    java.time.Duration.between(start, end).toMinutes()
-                                } else -1L
+                            val effectiveUiZone = run {
+                                val configured = if (timezoneText == "SAME_AS_SERVER") serverInfo?.timezone else timezoneText
+                                configured?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { ZoneId.of(it) }.getOrNull() }
                             }
+                            val parsedStart = parseMaintenanceDate(dateStart, effectiveUiZone).first
+                            val parsedEnd = parseMaintenanceDate(dateEnd, effectiveUiZone).first
+                            val selectedRange = if (parsedStart != null && parsedEnd != null) {
+                                java.time.Duration.between(parsedStart.toInstant(), parsedEnd.toInstant()).toMinutes()
+                            } else -1L
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(15 to "15m", 30 to "30m", 60 to "1h", 240 to "4h").forEach { (minutes, label) ->
                                     ChipButton(label, selectedRange == minutes.toLong()) {
-                                        val start = runCatching { LocalDateTime.parse(dateStart, dateTimeFormat) }.getOrNull() ?: return@ChipButton
-                                        dateEnd = start.plusMinutes(minutes.toLong()).format(dateTimeFormat)
+                                        val start = parseMaintenanceDate(dateStart, effectiveUiZone).first ?: return@ChipButton
+                                        val localEnd = start.plusMinutes(minutes.toLong()).toLocalDateTime()
+                                        dateEnd = if (dateStart.isNotBlank()) {
+                                            formatLikeTemplate(dateStart, localEnd)
+                                        } else {
+                                            formatWithZoneOffset(localEnd, effectiveUiZone ?: ZoneId.systemDefault())
+                                        }
                                     }
                                 }
                             }
@@ -552,7 +696,11 @@ fun MaintenanceEditScreen(
                             "Timezone",
                             timezone,
                             { timezone = it },
-                            supporting = "IANA name, UTC, or SAME_AS_SERVER",
+                            supporting = if (timezoneText == "SAME_AS_SERVER") {
+                                "IANA name, UTC, or SAME_AS_SERVER (server zone: ${serverInfo?.timezone?.takeIf { it.isNotBlank() } ?: "not loaded"})"
+                            } else {
+                                "IANA name, UTC, or SAME_AS_SERVER"
+                            },
                         )
                     }
                     FormSection("Scope") {
@@ -614,9 +762,9 @@ fun MaintenanceEditScreen(
         }
     }
     dateTarget?.let { target ->
-        val current = if (target == "start") dateStart else dateEnd
-        val parsed = runCatching { LocalDateTime.parse(current, dateTimeFormat) }.getOrNull()
-        val initialDate = parsed?.toLocalDate() ?: LocalDate.now()
+        val currentRaw = if (target == "start") dateStart else dateEnd
+        val parsed = parseLiteralDateTime(currentRaw)
+        val initialDate = parsed?.toLocalDate() ?: LocalDate.now(pickerZone)
         val pickerState = rememberDatePickerState(
             initialSelectedDateMillis = initialDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
         )
@@ -628,7 +776,12 @@ fun MaintenanceEditScreen(
                     if (selected != null) {
                         val date = Instant.ofEpochMilli(selected).atZone(ZoneOffset.UTC).toLocalDate()
                         val time = parsed?.toLocalTime() ?: LocalTime.of(9, 0)
-                        val formatted = date.atTime(time).format(dateTimeFormat)
+                        val local = date.atTime(time)
+                        val formatted = if (currentRaw.isNotBlank() && parsed != null) {
+                            formatLikeTemplate(currentRaw, local)
+                        } else {
+                            formatWithZoneOffset(local, pickerZone)
+                        }
                         if (target == "start") dateStart = formatted else dateEnd = formatted
                     }
                     dateTarget = null
@@ -640,11 +793,17 @@ fun MaintenanceEditScreen(
         }
     }
     timeTarget?.let { target ->
+        val currentRaw = when (target) {
+            "dateStart" -> dateStart
+            "dateEnd" -> dateEnd
+            else -> ""
+        }
+        val parsedDate = if (target.startsWith("date")) parseLiteralDateTime(currentRaw) else null
         val initialTime = when (target) {
-            "start" -> runCatching { LocalTime.parse(timeStart) }.getOrNull() ?: LocalTime.of(2, 0)
-            "end" -> runCatching { LocalTime.parse(timeEnd) }.getOrNull() ?: LocalTime.of(3, 0)
-            "dateStart" -> runCatching { LocalDateTime.parse(dateStart, dateTimeFormat).toLocalTime() }.getOrNull() ?: LocalTime.of(9, 0)
-            else -> runCatching { LocalDateTime.parse(dateEnd, dateTimeFormat).toLocalTime() }.getOrNull() ?: LocalTime.of(10, 0)
+            "start" -> parseTimeValue(timeStart) ?: LocalTime.of(2, 0)
+            "end" -> parseTimeValue(timeEnd) ?: LocalTime.of(3, 0)
+            "dateStart" -> parsedDate?.toLocalTime() ?: LocalTime.of(9, 0)
+            else -> parsedDate?.toLocalTime() ?: LocalTime.of(10, 0)
         }
         val pickerState = rememberTimePickerState(
             initialHour = initialTime.hour,
@@ -660,14 +819,24 @@ fun MaintenanceEditScreen(
                         "start" -> timeStart = time.format(timeFormat)
                         "end" -> timeEnd = time.format(timeFormat)
                         "dateStart" -> {
-                            val date = runCatching { LocalDateTime.parse(dateStart, dateTimeFormat).toLocalDate() }.getOrNull() ?: LocalDate.now()
-                            dateStart = date.atTime(time).format(dateTimeFormat)
+                            val date = parsedDate?.toLocalDate() ?: LocalDate.now(pickerZone)
+                            val local = date.atTime(time)
+                            dateStart = if (currentRaw.isNotBlank() && parsedDate != null) {
+                                formatLikeTemplate(currentRaw, local)
+                            } else {
+                                formatWithZoneOffset(local, pickerZone)
+                            }
                         }
                         else -> {
-                            val date = runCatching { LocalDateTime.parse(dateEnd, dateTimeFormat).toLocalDate() }.getOrNull()
-                                ?: runCatching { LocalDateTime.parse(dateStart, dateTimeFormat).toLocalDate() }.getOrNull()
-                                ?: LocalDate.now()
-                            dateEnd = date.atTime(time).format(dateTimeFormat)
+                            val date = parsedDate?.toLocalDate()
+                                ?: parseLiteralDateTime(dateStart)?.toLocalDate()
+                                ?: LocalDate.now(pickerZone)
+                            val local = date.atTime(time)
+                            dateEnd = if (currentRaw.isNotBlank() && parsedDate != null) {
+                                formatLikeTemplate(currentRaw, local)
+                            } else {
+                                formatWithZoneOffset(local, pickerZone)
+                            }
                         }
                     }
                     timeTarget = null
@@ -684,12 +853,11 @@ fun MaintenanceEditScreen(
     }
 }
 
-private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
-
 internal fun formatMaintenanceTime(obj: JSONObject?): String {
-    if (obj == null) return "02:00"
-    val h = obj.optInt("hours", 2)
-    val m = obj.optInt("minutes", 0)
+    if (obj == null) return ""
+    val h = obj.optInt("hours", -1)
+    val m = obj.optInt("minutes", -1)
+    if (h !in 0..23 || m !in 0..59) return ""
     return String.format(Locale.US, "%02d:%02d", h, m)
 }
 

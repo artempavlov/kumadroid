@@ -46,18 +46,22 @@ Android Keystore. It does not store your password.
   Push monitors show the push URL and commands you can run. Real browser monitors show screenshots.
 - View or clear monitor events, or filter the list to show only important events. You can also
   delete a monitor.
-- Create manual, one-time, recurring, or cron-based maintenance windows. Set the time window and
-  time zone, select monitors and status pages, or copy an existing window.
+- Create manual, one-time, recurring, or cron-based maintenance windows. Set the time zone, select
+  monitors and status pages, or copy an existing window. Existing date/time precision and offsets
+  are preserved, and naive dates are interpreted in the window's effective timezone (the server
+  timezone for `SAME_AS_SERVER`).
 - Preview public status pages, including monitor groups, page logo, tags, certificate expiry,
   last-heartbeat mode, footer and scheduled maintenance times. Edit their groups, theme, logo URL,
   custom CSS, analytics, footer, and domain names.
-- Post, edit, resolve, pin, or delete incidents.
+- Post, edit, resolve, pin, or delete incidents. Incident and monitor timestamps are converted from
+  the server's UTC values to the device timezone.
 - Manage tags, Docker hosts, proxies, and remote browsers (WebSocket `ws://`/`wss://` endpoints).
   Configure notification providers and send test messages. Settings has sections for appearance,
   general preferences, data, and security. Clearing statistics in Data permanently deletes
   heartbeat history and calculated uptime and ping statistics. Settings also includes a reverse
   proxy guide and an About screen.
-- Change your password, turn TOTP on or off, and manage server-side API keys.
+- Change your password, turn TOTP on or off, manage server-side API keys, and delete saved server
+  profiles with confirmation.
 
 ### Monitor editor
 
@@ -67,8 +71,10 @@ MQTT, NTP, RabbitMQ, SIP, SMTP, SNMP, Tailscale, GameDig, Steam, SQL Server, Mon
 Oracle, PostgreSQL, Radius, and Redis.
 
 The fields depend on the monitor type. They include authentication, TLS, proxies, accepted status
-codes, keywords, JSON paths, DNS records, database queries, SNMP, GameDig games, and notification
-bindings.
+codes, keywords, JSON paths, gRPC metadata, DNS records, database queries, SNMP, GameDig games, and
+notification bindings. Non-ping timeouts accept decimals and `0`; ping timeouts are rounded to whole
+seconds. Numeric limits, accepted status code ranges, Radius fields, and Globalping hostnames are
+validated against Uptime Kuma 2.5.5 before saving.
 
 ## Known limitations
 
@@ -77,16 +83,35 @@ bindings.
   last-heartbeat mode, footer and scheduled maintenance times.
 - Status pages can be edited but not unpublished from the app: Uptime Kuma 2.5.5 keeps the
   server-side `published` value unchanged when the page is saved.
+- Uptime Kuma 2.5.5's public status page API omits a monitor's `url` when `sendUrl` is off and
+  exposes no admin API for the hidden `custom_url`. Saving a status page rebuilds all monitor
+  groups, so the app warns before saving when a page has send-URL-disabled monitors; a hidden
+  custom URL cannot be recovered and is cleared if that save is confirmed.
+- Status page logos accept server-relative paths, absolute HTTPS URLs, or PNG data URLs. Image
+  and public status page downloads reject HTTP redirects.
+- The notification editor exposes no Active switch because Uptime Kuma 2.5.5 ignores that field
+  and never persists `active` changes. Stale metadata (`active`, `isDefault`, `applyExisting`, IDs,
+  type/name) is stripped from provider config before saving; Discord message templates and the
+  deprecated Slack/Rocket.Chat legacy webhook fields are supported.
+- Uptime Kuma 2.5.5 always stores proxies as active, so the app has no proxy Active switch.
+  Proxy authentication requires both username and password.
+- API key expiry is converted from the device timezone to the server timezone and therefore
+  requires loaded server time information. Without it, only non-expiring keys can be created. API
+  key management is hidden when server authentication is disabled.
 - The editor exposes SNMPv3 fields, but Uptime Kuma 2.5.5 does not persist or return the
   SNMPv3 username. Use SNMP v1 or v2c for that server version.
 - Monthly maintenance supports the server's "last day of month" (`lastDay1`) option only; the
-  server does not generate rules for `lastDay2`–`lastDay4` yet.
+  server does not generate rules for `lastDay2`–`lastDay4` yet. Legacy values are retained and
+  flagged on edit so they are not silently discarded.
 - Polling of non-important monitor event history is bounded by the server's period response;
-  only important events are paginated.
+  important events are paginated and the first page is requested when the monitor detail screen
+  opens, because Uptime Kuma 2.5.5 does not include them in the login burst.
 - The notification editor provides guided fields for common providers; other providers and
   remaining advanced fields stay editable as raw JSON.
 - When setting a new password, the app checks for at least six characters and two character
   classes (lowercase, uppercase, digits or symbols). The server makes the final decision.
+- Non-secret form state survives process recreation, while passwords, tokens, provider configs
+  with secrets, and raw browser WebSocket URLs are intentionally kept in memory only.
 
 ## Requirements
 
@@ -115,9 +140,11 @@ cd mobile
 
 Unit tests cover status/count precedence, maintenance badge labels, password and settings
 validation, server and image URL validation, notification route serialization, JSON normalization,
-monitor defaults, push-token generation, model mapping, and monitor-type contracts. They are
-unit/model/helper tests; there is no instrumented or fake-server integration suite. GitHub Actions
-runs the same checks on pull requests and before publishing releases.
+malicious logo URL and PNG data-URL checks, timestamp/timezone conversion, maintenance date
+precision and offset handling, monitor defaults and numeric limits, accepted status code ranges,
+push-token generation, model mapping, and monitor-type contracts. They are unit/model/helper tests;
+there is no instrumented or fake-server integration suite. GitHub Actions runs the same checks on
+pull requests and before publishing releases.
 
 ## Release
 

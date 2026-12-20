@@ -16,6 +16,18 @@ internal val urlMonitorTypes = setOf(
     "http", "keyword", "json-query", "real-browser", "websocket-upgrade",
 )
 
+// Uptime Kuma 2.5.5 limits from src/util.ts and server/model/monitor.js.
+internal const val MIN_MONITOR_INTERVAL_SECONDS = 1
+internal const val MAX_RESPONSE_BODY_LENGTH = 1024 * 1024
+internal const val PING_PACKET_SIZE_MIN = 1
+internal const val PING_PACKET_SIZE_MAX = 65500
+internal const val PING_GLOBAL_TIMEOUT_MIN = 1
+internal const val PING_GLOBAL_TIMEOUT_MAX = 300
+internal const val PING_COUNT_MIN = 1
+internal const val PING_COUNT_MAX = 100
+internal const val PING_PER_REQUEST_TIMEOUT_MIN = 1
+internal const val PING_PER_REQUEST_TIMEOUT_MAX = 60
+
 private val hostnameValidatedTypes = setOf(
     "dns", "port", "ping", "steam", "gamedig", "radius", "tailscale-ping",
     "smtp", "snmp", "ntp",
@@ -132,11 +144,19 @@ internal fun validateMonitorInput(json: JSONObject): String? {
         if (json.str("grpcServiceName").isBlank()) return "gRPC service name is required."
         if (json.str("grpcMethod").isBlank()) return "gRPC method is required."
     }
+    if (type == "radius") {
+        if (json.str("radiusUsername").isBlank()) return "RADIUS username is required."
+        if (json.str("radiusPassword").isBlank()) return "RADIUS password is required."
+        if (json.str("radiusSecret").isBlank()) return "RADIUS secret is required."
+        if (json.str("radiusCalledStationId").isBlank()) return "Called station ID is required."
+        if (json.str("radiusCallingStationId").isBlank()) return "Calling station ID is required."
+    }
     if (type == "globalping" && json.str("location").contains(',')) {
         return "Use a single Globalping location."
     }
     val hostname = json.str("hostname").trim()
-    if (type in hostnameValidatedTypes && hostname.isNotBlank()) {
+    val globalpingHostname = type == "globalping" && json.str("subtype", "ping") != "http"
+    if ((type in hostnameValidatedTypes || globalpingHostname) && hostname.isNotBlank()) {
         if (type == "dns" && json.str("dns_resolve_type") != "PTR" && isIpLiteral(hostname)) {
             return "DNS hostname cannot be an IP address."
         }
@@ -144,6 +164,8 @@ internal fun validateMonitorInput(json: JSONObject): String? {
         if (!rootZone && !isFqdn(hostname, allowWildcard = type == "dns") && !isIpLiteral(hostname)) {
             return if (type == "dns") "Invalid DNS hostname." else "Invalid hostname or IP address."
         }
+    } else if (globalpingHostname && hostname.isBlank()) {
+        return "Globalping hostname is required."
     }
     val accepted = when {
         type == "globalping" && json.str("subtype", "ping") == "http" -> setOf("http", "https")
@@ -169,6 +191,97 @@ internal fun validateMonitorInput(json: JSONObject): String? {
         } else if (json.str("radiusPassword").isBlank()) {
             return "Community string is required."
         }
+    }
+    validateMonitorNumbers(json)?.let { return it }
+    return null
+}
+
+/**
+ * Applies the numeric limits enforced by Uptime Kuma 2.5.5. The editor keeps
+ * values as text while typing, so accept numbers and numeric strings alike.
+ */
+internal fun validateMonitorNumbers(json: JSONObject): String? {
+    fun number(key: String): Double? = when (val value = json.opt(key)) {
+        null, JSONObject.NULL -> null
+        is Number -> value.toDouble()
+        is String -> value.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        else -> null
+    }
+
+    val type = json.str("type")
+    val interval = number("interval")
+    if (interval != null && interval < MIN_MONITOR_INTERVAL_SECONDS) {
+        return "Interval must be at least $MIN_MONITOR_INTERVAL_SECONDS second."
+    }
+    val retryInterval = number("retryInterval")
+    if (retryInterval != null && retryInterval < MIN_MONITOR_INTERVAL_SECONDS) {
+        return "Retry interval must be at least $MIN_MONITOR_INTERVAL_SECONDS second."
+    }
+    val responseMaxLength = number("responseMaxLength")
+    if (responseMaxLength != null &&
+        (responseMaxLength < 0 || responseMaxLength > MAX_RESPONSE_BODY_LENGTH)
+    ) {
+        return "Response max length must be between 0 and $MAX_RESPONSE_BODY_LENGTH bytes."
+    }
+    val timeout = number("timeout")
+    if (type == "ping") {
+        val packetSize = number("packetSize")
+        if (packetSize != null && packetSize !in PING_PACKET_SIZE_MIN.toDouble()..PING_PACKET_SIZE_MAX.toDouble()) {
+            return "Packet size must be between $PING_PACKET_SIZE_MIN and $PING_PACKET_SIZE_MAX."
+        }
+        val count = number("ping_count")
+        if (count != null && count !in PING_COUNT_MIN.toDouble()..PING_COUNT_MAX.toDouble()) {
+            return "Ping count must be between $PING_COUNT_MIN and $PING_COUNT_MAX."
+        }
+        val perRequest = number("ping_per_request_timeout")
+        if (perRequest != null &&
+            perRequest !in PING_PER_REQUEST_TIMEOUT_MIN.toDouble()..PING_PER_REQUEST_TIMEOUT_MAX.toDouble()
+        ) {
+            return "Per-request timeout must be between $PING_PER_REQUEST_TIMEOUT_MIN and $PING_PER_REQUEST_TIMEOUT_MAX seconds."
+        }
+        if (timeout != null) {
+            val rounded = kotlin.math.round(timeout).toInt()
+            if (rounded !in PING_GLOBAL_TIMEOUT_MIN..PING_GLOBAL_TIMEOUT_MAX) {
+                return "Timeout must be between $PING_GLOBAL_TIMEOUT_MIN and $PING_GLOBAL_TIMEOUT_MAX seconds."
+            }
+            if (perRequest != null && rounded < perRequest) {
+                return "Timeout cannot be shorter than the per-request timeout."
+            }
+        }
+    } else if (timeout != null && timeout < 0) {
+        return "Timeout cannot be negative."
+    }
+    if (type == "real-browser") {
+        val delay = number("screenshot_delay")
+        if (delay != null) {
+            if (delay < 0) return "Screenshot delay must be a non-negative number."
+            val effectiveInterval = interval ?: MonitorCatalog.defaultInterval(type).toDouble()
+            val maxDelay = minOf(effectiveInterval * 500.0, effectiveInterval * 800.0)
+            if (delay >= maxDelay) {
+                return "Screenshot delay must be less than ${maxDelay.toInt()} ms for this interval."
+            }
+        }
+    }
+    val codes = json.optJSONArray("accepted_statuscodes") ?: return null
+    val websocket = type == "websocket-upgrade"
+    for (i in 0 until codes.length()) {
+        val raw = codes.optString(i).trim()
+        if (raw.isEmpty()) return "Accepted status codes cannot contain empty values."
+        val bounds = raw.split('-', limit = 3)
+        if (bounds.size > 2) return "Invalid accepted status code: $raw."
+        val values = bounds.map { it.toIntOrNull() }
+        if (values.any { it == null }) return "Invalid accepted status code: $raw."
+        val low = values[0]!!
+        val high = values.getOrNull(1) ?: low
+        val validRange = if (websocket) 1000..4999 else 100..599
+        if (low !in validRange || high !in validRange) {
+            return if (websocket) {
+                "WebSocket status codes must be between 1000 and 4999."
+            } else {
+                "HTTP status codes must be between 100 and 599."
+            }
+        }
+        if (low > high) return "Status code range $raw is reversed."
     }
     return null
 }

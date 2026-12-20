@@ -274,7 +274,6 @@ class KumaSocket(private val scope: CoroutineScope) {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             synchronized(stateLock) {
                 if (this@KumaSocket.webSocket !== webSocket) return
-                _events.trySend(SocketEvent.Connected(url))
                 handshakeJob?.cancel()
                 handshakeJob = scope.launch {
                     delay(15_000)
@@ -385,6 +384,7 @@ class KumaSocket(private val scope: CoroutineScope) {
                         socketConnected = true
                         handshakeJob?.cancel()
                         handshakeJob = null
+                        _events.trySend(SocketEvent.Connected(url))
                         _events.trySend(SocketEvent.Event("__connected", JSONArray()))
                     }
                 }

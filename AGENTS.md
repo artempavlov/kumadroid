@@ -69,18 +69,59 @@ absolute paths into project configuration.
 - Uptime Kuma `clearStatistics` permanently deletes heartbeat history as well as calculated uptime
   and ping statistics. The confirmation text must say so, and the repository clears its local
   heartbeat/statistics maps after the acknowledgement.
+- Uptime Kuma 2.5.5 never sends `importantHeartbeatList` during login. The monitor detail screen
+  requests the first page via `monitorImportantHeartbeatListPaged` and updates
+  `importantBeats`; `clearEvents` removes event messages and important flags but keeps heartbeat
+  rows, and the UI wording must match that behavior.
 - Notification edit routes store only the notification ID in saveable navigation state. Load the
   notification from repository state (`notifications`/`notificationsLoaded`); never serialize a
   provider draft with secrets into `rememberSaveable` or `Nav` JSON.
+- Uptime Kuma 2.5.5 `Notification.save` never persists the `active` column; notifications are
+  effectively always active. Do not expose an Active switch or write `active` in notification
+  config. Server columns (`id`, `user_id`, `name`, `type`, `active`, `isDefault`) override stale
+  metadata found in old config JSON, and `applyExisting` is reset to false after save. Strip
+  notification metadata from provider config; raw mode edits provider JSON only.
 - Validate server URLs with `normalizeServerUrl` (HTTPS, valid host, no credentials/query/fragment)
   and image URLs with `resolveImageUrl` (relative paths on the server or absolute HTTPS only).
-  Image downloads must not follow redirects.
+  Image downloads and public status page API reads must not follow redirects. Status page logos
+  use `validateStatusPageLogo`: server-relative path, absolute HTTPS, or an exact lowercase
+  `data:image/png;base64,` payload with valid non-empty base64.
 - Load editable status page config from Socket.IO `getStatusPage` (`toJSON`), not only
   `/api/status-page/:slug` (`toPublicJSON`), because the public endpoint omits `domainNameList`.
+  It also omits `custom_url` when `sendUrl` is disabled; that hidden URL cannot be recovered via
+  Uptime Kuma 2.5.5 APIs, so never derive it from monitor URL or overwrite it with a blank URL.
+  Warn and require confirmation before saving a page whose groups contain send-URL-disabled
+  monitors, because `saveStatusPage` rebuilds all `monitor_group` rows. Preserve the original
+  `/icon.svg` icon when the logo field was not edited, and use the edited normalized slug for
+  Preview/Incidents.
+- Monitor validation in `MonitorRules.kt` must mirror 2.5.5 limits: non-ping `timeout` is a
+  non-negative double (0.1 steps, 0 disables), ping `timeout` is rounded to a whole second
+  (1..300, and not below `ping_per_request_timeout`), `packetSize` 1..65500, `ping_count` 1..100,
+  per-request timeout 1..60, `responseMaxLength` 0..1048576, interval/retry at least 1,
+  real-browser `screenshot_delay` >=0 and below half the interval in ms, valid accepted HTTP
+  (100..599) / WebSocket (1000..4999) status codes/ranges, Radius credentials/station IDs,
+  Globalping hostname rules, and gRPC metadata editing.
+- Maintenance date strings preserve full seconds/fractions and offsets; naive dates are
+  interpreted in the maintenance timezone (or server timezone for `SAME_AS_SERVER`). Reject
+  naive dates when the effective timezone is unknown instead of shifting them. Preserve legacy
+  `lastDay2`–`lastDay4` values and warn instead of silently dropping them; unsupported day tokens
+  must be removed before saving. Do not silently default blank/invalid times.
+- Server-created monitor and incident timestamps are UTC; display them via `formatKumaTimestamp`
+  in the device timezone (same idea as `Beat.timeLabel`) rather than raw `take(16)`.
 - SFTP key authentication expects `sshAuthMethod = "privateKey"`, TCP `port` defaults
   `smtpSecurity` to `"nostarttls"`, remote browsers use WebSocket endpoints (`ws://`/`wss://`), and
   non-expiring API keys must send `expires: null` rather than `""`. API key expiration is sent as
-  local `yyyy-MM-dd HH:mm:ss` (the UI accepts `yyyy-MM-dd HH:mm` with optional seconds).
+  local `yyyy-MM-dd HH:mm:ss` (the UI accepts `yyyy-MM-dd HH:mm` with optional seconds), converted
+  from the device timezone to the server timezone. Require known server timezone for non-empty
+  expiry, show the converted value with its zone, and hide API key management when `disableAuth` is
+  true.
+- Uptime Kuma 2.5.5 always persists proxies with `active = true`; do not expose an Active switch.
+  Proxy authentication requires username and password when enabled.
+- `KumaSocket` emits `Connected` only after the Socket.IO handshake namespace packet (`0`) arrives,
+  not on WebSocket open.
+- Use `rememberSaveable`/savers for non-secret form fields so they survive process death. Never
+  put passwords, TOTP codes, session/API tokens, cloudflared tokens, provider configs containing
+  secrets, or remote browser WebSocket URLs with tokens into saved instance state.
 
 ## UI conventions
 

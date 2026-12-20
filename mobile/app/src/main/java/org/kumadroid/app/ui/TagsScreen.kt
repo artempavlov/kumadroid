@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.kumadroid.app.data.KumaRepository
 import org.kumadroid.app.data.Tag
+import org.json.JSONObject
 
 private val tagColors = listOf(
     "#4b5563", "#ef4444", "#f97316", "#eab308", "#22c55e",
@@ -51,14 +53,19 @@ private val tagColors = listOf(
 
 private val tagColorPattern = Regex("^#[0-9a-fA-F]{6}$")
 
+private val TagSaver = androidx.compose.runtime.saveable.Saver<Tag?, String>(
+    save = { it?.json?.toString().orEmpty() },
+    restore = { raw -> if (raw.isEmpty()) null else Tag(JSONObject(raw)) },
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val tags by repository.tags.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf<Tag?>(null) }
-    var creating by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<Tag?>(null) }
+    var editing by rememberSaveable(stateSaver = TagSaver) { mutableStateOf<Tag?>(null) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable(stateSaver = TagSaver) { mutableStateOf<Tag?>(null) }
     var deletingBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
 
@@ -113,9 +120,9 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
 
     if (creating || editing != null) {
         val tag = editing
-        var name by remember(tag?.id, creating) { mutableStateOf(tag?.name ?: "") }
-        var color by remember(tag?.id, creating) { mutableStateOf(tag?.color ?: tagColors.first()) }
-        var dialogError by remember(tag?.id, creating) { mutableStateOf("") }
+        var name by rememberSaveable(tag?.id, creating) { mutableStateOf(tag?.name ?: "") }
+        var color by rememberSaveable(tag?.id, creating) { mutableStateOf(tag?.color ?: tagColors.first()) }
+        var dialogError by rememberSaveable(tag?.id, creating) { mutableStateOf("") }
         var busy by remember(tag?.id, creating) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!busy) { creating = false; editing = null } },
@@ -169,13 +176,6 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     else repository.editTag(tag.id, name.trim(), value)
                                     creating = false
                                     editing = null
-                                    try {
-                                        repository.refreshAll()
-                                    } catch (e: kotlinx.coroutines.CancellationException) {
-                                        throw e
-                                    } catch (_: Exception) {
-                                        repository.notify("Tag saved, but the list could not be refreshed.")
-                                    }
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -209,13 +209,6 @@ fun TagsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     try {
                         repository.deleteTag(tag.id)
                         error = ""
-                        try {
-                            repository.refreshAll()
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            repository.notify("Tag deleted, but the list could not be refreshed.")
-                        }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {

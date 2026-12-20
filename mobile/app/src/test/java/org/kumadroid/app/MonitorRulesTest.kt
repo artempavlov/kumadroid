@@ -144,14 +144,20 @@ class MonitorRulesTest {
         val globalping = JSONObject()
             .put("type", "globalping")
             .put("subtype", "ping")
+            .put("hostname", "example.com")
             .put("location", "Europe")
         assertNull(validateMonitorInput(globalping))
         assertEquals("Use a single Globalping location.", validateMonitorInput(globalping.put("location", "Europe,Germany")))
 
-        globalping.put("location", "Europe").put("subtype", "http").put("url", "ftp://example.com")
+        globalping.put("location", "Europe").put("subtype", "http").put("hostname", "").put("url", "ftp://example.com")
         assertEquals("Invalid URL scheme.", validateMonitorInput(globalping))
         globalping.put("url", "https://example.com")
         assertNull(validateMonitorInput(globalping))
+
+        globalping.put("subtype", "dns").put("hostname", "")
+        assertEquals("Globalping hostname is required.", validateMonitorInput(globalping))
+        globalping.put("hostname", "bad host")
+        assertEquals("Invalid hostname or IP address.", validateMonitorInput(globalping))
     }
 
     @Test

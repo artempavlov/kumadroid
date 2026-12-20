@@ -76,6 +76,7 @@ import org.kumadroid.app.data.Monitor
 import org.kumadroid.app.data.MonitorCatalog
 import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.dbl
+import org.kumadroid.app.data.formatKumaTimestamp
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.num
 import org.kumadroid.app.data.str
@@ -233,6 +234,17 @@ fun MonitorDetailScreen(
         ChartPeriod("1h", 1), ChartPeriod("3h", 3), ChartPeriod("6h", 6),
         ChartPeriod("24h", 24), ChartPeriod("7d", 168), ChartPeriod("30d", 720), ChartPeriod("1y", 8760),
     )
+
+    LaunchedEffect(monitorId) {
+        try {
+            repository.loadImportantBeats(monitorId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The live heartbeat stream still appends important events if
+            // the initial page request fails.
+        }
+    }
 
     LaunchedEffect(monitorId, historyHours) {
         loadingHistory = true
@@ -720,7 +732,7 @@ fun MonitorDetailScreen(
                     InfoRow("Timeout", "${monitor.json.num("timeout", 48)}s")
                     InfoRow("Upside down", if (monitor.json.bool("upsideDown")) "Yes" else "No")
                     val createdDate = monitor.json.str("createdDate")
-                    if (createdDate.isNotBlank()) InfoRow("Created", createdDate)
+                    if (createdDate.isNotBlank()) InfoRow("Created", formatKumaTimestamp(createdDate))
                 }
             }
         }
@@ -797,7 +809,7 @@ fun MonitorDetailScreen(
         ConfirmDialog(
             title = if (what == "events") "Clear events?" else "Clear heartbeats?",
             message = if (what == "events") {
-                "Important events for this monitor will be deleted."
+                "This clears stored event messages and removes the important flag from this monitor's heartbeats. Heartbeat history rows and uptime statistics are kept."
             } else {
                 "Heartbeats and statistics for this monitor will be deleted. Uptime history will be reset."
             },
@@ -812,6 +824,7 @@ fun MonitorDetailScreen(
                             repository.clearEvents(monitor.id)
                             try {
                                 history = repository.getMonitorBeats(monitor.id, historyHours)
+                                repository.loadImportantBeats(monitor.id)
                                 historyError = ""
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e

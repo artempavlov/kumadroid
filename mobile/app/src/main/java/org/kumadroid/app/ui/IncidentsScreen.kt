@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +56,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.kumadroid.app.data.KumaRepository
 import org.kumadroid.app.data.bool
+import org.kumadroid.app.data.formatKumaTimestamp
 
 private val incidentStyles = listOf(
     "info" to "Info",
@@ -71,11 +73,11 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
     var incidents by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
-    var editing by remember { mutableStateOf<JSONObject?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
+    var editing by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
+    var showEditor by rememberSaveable { mutableStateOf(false) }
     var savingEditor by remember { mutableStateOf(false) }
-    var editorError by remember { mutableStateOf("") }
-    var confirmDelete by remember { mutableStateOf<JSONObject?>(null) }
+    var editorError by rememberSaveable { mutableStateOf("") }
+    var confirmDelete by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
     var nextCursor by remember { mutableStateOf<String?>(null) }
     var hasMore by remember { mutableStateOf(false) }
     var acting by remember { mutableStateOf(false) }
@@ -333,7 +335,7 @@ private fun IncidentCard(
                         Modifier.size(8.dp).clip(CircleShape).background(color),
                     )
                     Text(
-                        "$styleLabel · ${incident.optString("createdDate").replace("T", " ").take(16)}",
+                        "$styleLabel · ${formatKumaTimestamp(incident.optString("createdDate"))}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -371,10 +373,10 @@ private fun IncidentEditorDialog(
     onDismiss: () -> Unit,
     onSave: (JSONObject) -> Unit,
 ) {
-    var title by remember(initial) { mutableStateOf(initial?.optString("title").orEmpty()) }
-    var content by remember(initial) { mutableStateOf(initial?.optString("content").orEmpty()) }
-    var style by remember(initial) { mutableStateOf(initial?.optString("style", "warning") ?: "warning") }
-    var pin by remember(initial) { mutableStateOf(initial?.bool("pin", true) ?: true) }
+    var title by rememberSaveable(initial?.toString()) { mutableStateOf(initial?.optString("title").orEmpty()) }
+    var content by rememberSaveable(initial?.toString()) { mutableStateOf(initial?.optString("content").orEmpty()) }
+    var style by rememberSaveable(initial?.toString()) { mutableStateOf(initial?.optString("style", "warning") ?: "warning") }
+    var pin by rememberSaveable(initial?.toString()) { mutableStateOf(initial?.bool("pin", true) ?: true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Api
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.kumadroid.app.BrandMark
 import org.kumadroid.app.data.ConnectionStatus
 import org.kumadroid.app.data.KumaRepository
+import org.kumadroid.app.data.ServerProfile
 import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.runtimeLabel
 import org.kumadroid.app.data.str
@@ -68,7 +72,9 @@ fun SettingsScreen(
     val baseUrl by repository.serverUrlFlow.collectAsStateWithLifecycle()
     val profiles by repository.profiles.collectAsStateWithLifecycle()
     val activeProfileId by repository.activeProfileId.collectAsStateWithLifecycle()
-    var logoutConfirm by remember { mutableStateOf(false) }
+    var logoutConfirm by rememberSaveable { mutableStateOf(false) }
+    var deleteProfileId by rememberSaveable { mutableStateOf<String?>(null) }
+    val deleteProfile = deleteProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
         item { PageTitle("Settings", "KumaDroid · ${server.version.ifBlank { "Uptime Kuma" }}") }
@@ -171,6 +177,13 @@ fun SettingsScreen(
                     } else {
                         TextButton(onClick = { onSwitchServer(profile.id) }) { Text("Switch") }
                     }
+                    IconButton(onClick = { deleteProfileId = profile.id }) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = "Delete server ${profile.url}",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
         }
@@ -204,7 +217,7 @@ fun SettingsScreen(
         item {
             SettingsRow(Icons.Default.Settings, "General", "Timezone, entry page, retention and updates") { onNavigate(Screen.GeneralSettings) }
             SettingsRow(Icons.Default.Security, "Security", "Password and two-factor authentication") { onNavigate(Screen.SecuritySettings) }
-            SettingsRow(Icons.Default.Storage, "Data", "Database size, retention and statistics") { onNavigate(Screen.DataSettings) }
+            SettingsRow(Icons.Default.Storage, "Data", "Database size and statistics") { onNavigate(Screen.DataSettings) }
             SettingsRow(Icons.Default.Api, "API keys", "Keys for the push and badge endpoints") { onNavigate(Screen.ApiKeys) }
         }
 
@@ -246,6 +259,29 @@ fun SettingsScreen(
         ) {
             logoutConfirm = false
             onLogout()
+        }
+    }
+
+    deleteProfile?.let { profile ->
+        val deletingActive = profile.id == activeProfileId
+        val deletingLast = profiles.size == 1
+        ConfirmDialog(
+            title = "Delete saved server?",
+            message = when {
+                deletingActive && deletingLast ->
+                    "Remove ${profile.url} from this device and forget its saved token? You will need to add a server again to reconnect. The Uptime Kuma server is not changed."
+                deletingActive ->
+                    "Remove ${profile.url} from this device and switch to another saved server? The Uptime Kuma server is not changed."
+                else ->
+                    "Remove ${profile.url} and its saved token from this device? The Uptime Kuma server is not changed."
+            },
+            confirmLabel = "Delete",
+            destructive = true,
+            onDismiss = { deleteProfileId = null },
+        ) {
+            val target = profile
+            deleteProfileId = null
+            repository.removeProfile(target.id)
         }
     }
 }

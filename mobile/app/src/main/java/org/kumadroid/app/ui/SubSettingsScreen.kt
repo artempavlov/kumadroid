@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,12 +86,23 @@ internal fun formatApiKeyExpiryForServer(
     deviceZone: ZoneId = ZoneId.systemDefault(),
 ): String? {
     val parsed = parseApiKeyExpiry(value) ?: return null
-    val converted = if (serverZone == null) {
-        parsed
-    } else {
-        parsed.atZone(deviceZone).withZoneSameInstant(serverZone).toLocalDateTime()
-    }
+    // The server parses the stored value in its own local timezone. Without
+    // the server zone a naive device-local time would silently be shifted.
+    val zone = serverZone ?: return null
+    val converted = parsed.atZone(deviceZone).withZoneSameInstant(zone).toLocalDateTime()
     return converted.format(API_KEY_EXPIRY_SERVER)
+}
+
+/** Formats a server-local API key expiry in device time, naming the displayed zone. */
+internal fun formatApiKeyExpiryForDisplay(
+    value: String,
+    serverZone: ZoneId?,
+    deviceZone: ZoneId = ZoneId.systemDefault(),
+): String {
+    val parsed = parseApiKeyExpiry(value) ?: return "$value (server time)"
+    val zone = serverZone ?: return "$value (server time; timezone unknown)"
+    val converted = parsed.atZone(zone).withZoneSameInstant(deviceZone).toLocalDateTime()
+    return "${converted.format(API_KEY_EXPIRY_SERVER)} (${deviceZone.id})"
 }
 
 object SubSettingsScreen {
@@ -115,26 +127,61 @@ object SubSettingsScreen {
 private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
     val keys by repository.apiKeys.collectAsStateWithLifecycle()
     val serverInfo by repository.serverInfo.collectAsStateWithLifecycle()
+    val settings by repository.settings.collectAsStateWithLifecycle()
     val serverTimezone = serverInfo.timezone.takeIf { it.isNotBlank() }
     val serverZone = remember(serverTimezone) {
         serverTimezone?.let { runCatching { ZoneId.of(it) }.getOrNull() }
     }
     val scope = rememberCoroutineScope()
-    var adding by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<JSONObject?>(null) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var deletingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var clearKey by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf("") }
+    var settingsLoading by remember { mutableStateOf(repository.settings.value == null) }
     var actingId by remember { mutableStateOf<Long?>(null) }
     var deletingBusy by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
+    val apiKeysDisabled = settings?.bool("disableAuth") == true
+
+    LaunchedEffect(Unit) {
+        if (repository.settings.value == null) {
+            settingsLoading = true
+            try {
+                repository.loadSettings()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "Could not load server settings"
+            } finally {
+                settingsLoading = false
+            }
+        } else {
+            settingsLoading = false
+        }
+    }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
         item {
             TopBar("API keys", subtitle = "${keys.size} key${if (keys.size == 1) "" else "s"}", onBack = onBack, actions = {
-                IconButton(onClick = { adding = true }) { Icon(Icons.Default.Add, contentDescription = "Add API key") }
+                if (!settingsLoading && !apiKeysDisabled) {
+                    IconButton(onClick = { adding = true }) { Icon(Icons.Default.Add, contentDescription = "Add API key") }
+                }
             })
         }
         if (error.isNotBlank()) item { InfoBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), KumaColors.Down) }
+        if (settingsLoading) {
+            item {
+                Text("Loading server settings…", Modifier.padding(horizontal = 20.dp, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else if (apiKeysDisabled) {
+            item {
+                InfoBanner(
+                    "API keys are disabled because authentication is disabled.",
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    KumaColors.Pending,
+                )
+            }
+        } else {
         if (keys.isEmpty()) {
             item {
                 EmptyState(
@@ -163,7 +210,11 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                             }
                             val expires = key.str("expires")
                             if (expires.isNotBlank()) {
-                                Text("Expires $expires", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    "Expires ${formatApiKeyExpiryForDisplay(expires, serverZone)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             } else {
                                 Text("No expiry", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -190,21 +241,23 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                             }
                         },
                     )
-                    IconButton(onClick = { deleting = key }) {
+                    IconButton(onClick = { deletingId = id }) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
                     }
                 }
             }
         }
+        }
     }
 
-    if (adding) {
-        var name by remember { mutableStateOf("") }
-        var expires by remember { mutableStateOf("") }
-        var dialogError by remember { mutableStateOf("") }
+    if (adding && !apiKeysDisabled) {
+        var name by rememberSaveable { mutableStateOf("") }
+        var expires by rememberSaveable { mutableStateOf("") }
+        var dialogError by rememberSaveable { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         val trimmedExpires = expires.trim()
         val expiresValid = isValidApiKeyExpiry(trimmedExpires)
+        val expiryZoneMissing = trimmedExpires.isNotBlank() && serverZone == null
         AlertDialog(
             onDismissRequest = { if (!busy) adding = false },
             title = { Text("New API key") },
@@ -216,12 +269,11 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
                         "Expiry date",
                         expires,
                         { expires = it; dialogError = "" },
-                        supporting = if (!expiresValid) {
-                            "Use YYYY-MM-DD HH:mm (for example 2027-12-31 18:00) or leave empty."
-                        } else if (serverTimezone != null) {
-                            "Optional. Enter time in your device time zone; it is converted to server time ($serverTimezone). Empty means no expiry."
-                        } else {
-                            "Optional. Format YYYY-MM-DD HH:mm; empty means no expiry."
+                        supporting = when {
+                            !expiresValid -> "Use YYYY-MM-DD HH:mm (for example 2027-12-31 18:00) or leave empty."
+                            expiryZoneMissing -> "Server timezone is unavailable, so expiry conversion is unsafe. Leave empty for no expiry or reconnect to load server info."
+                            serverTimezone != null -> "Optional. Enter time in your device time zone (${ZoneId.systemDefault().id}); it is converted to server time ($serverTimezone). Empty means no expiry."
+                            else -> "Optional. Format YYYY-MM-DD HH:mm; empty means no expiry."
                         },
                     )
                     if (dialogError.isNotBlank()) {
@@ -232,7 +284,7 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
             },
             confirmButton = {
                 Button(
-                    enabled = name.isNotBlank() && expiresValid && !busy,
+                    enabled = name.isNotBlank() && expiresValid && !expiryZoneMissing && !busy,
                     onClick = {
                         if (!busy) {
                             busy = true
@@ -293,27 +345,29 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
         )
     }
 
-    deleting?.let { key ->
-        ConfirmDialog(
-            title = "Delete API key?",
-            message = "Applications using “${key.str("name", "this key")}” lose access immediately.",
-            confirmLabel = "Delete",
-            destructive = true,
-            onDismiss = { deleting = null },
-        ) {
-            if (!deletingBusy) {
-                deletingBusy = true
-                error = ""
-                deleting = null
-                scope.launch {
-                    try {
-                        repository.deleteApiKey(key.long("id"))
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not delete key"
-                    } finally {
-                        deletingBusy = false
+    deletingId?.let { keyId ->
+        keys.firstOrNull { it.long("id") == keyId }?.let { key ->
+            ConfirmDialog(
+                title = "Delete API key?",
+                message = "Applications using “${key.str("name", "this key")}” lose access immediately.",
+                confirmLabel = "Delete",
+                destructive = true,
+                onDismiss = { deletingId = null },
+            ) {
+                if (!deletingBusy) {
+                    deletingBusy = true
+                    error = ""
+                    deletingId = null
+                    scope.launch {
+                        try {
+                            repository.deleteApiKey(keyId)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.message ?: "Could not delete key"
+                        } finally {
+                            deletingBusy = false
+                        }
                     }
                 }
             }
@@ -325,10 +379,10 @@ private fun ApiKeysScreen(repository: KumaRepository, onBack: () -> Unit) {
 private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val hosts by repository.dockerHosts.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf<JSONObject?>(null) }
-    var creating by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<JSONObject?>(null) }
-    var error by remember { mutableStateOf("") }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deletingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var error by rememberSaveable { mutableStateOf("") }
     var testingId by remember { mutableStateOf<Long?>(null) }
     var testResults by remember { mutableStateOf<Map<Long, Pair<Boolean, String>>>(emptyMap()) }
     var deletingBusy by remember { mutableStateOf(false) }
@@ -362,8 +416,8 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                         Text(host.str("dockerDaemon"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(host.str("dockerType"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = { editing = host }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
-                    IconButton(onClick = { deleting = host }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
+                    IconButton(onClick = { editingId = hostId }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
+                    IconButton(onClick = { deletingId = hostId }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (testing) {
@@ -400,17 +454,18 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
         }
     }
 
-    if (creating || editing != null) {
-        val target = editing
-        var name by remember(target?.toString(), creating) { mutableStateOf(target?.str("name") ?: "") }
-        var type by remember(target?.toString(), creating) { mutableStateOf(target?.str("dockerType") ?: "socket") }
-        var daemon by remember(target?.toString(), creating) {
+    val editingHost = editingId?.let { id -> hosts.firstOrNull { it.long("id") == id } }
+    if (creating || editingHost != null) {
+        val target = editingHost
+        var name by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("name") ?: "") }
+        var type by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("dockerType") ?: "socket") }
+        var daemon by rememberSaveable(target?.toString(), creating) {
             mutableStateOf(target?.str("dockerDaemon") ?: "/var/run/docker.sock")
         }
-        var dialogError by remember(target?.toString(), creating) { mutableStateOf("") }
+        var dialogError by rememberSaveable(target?.toString(), creating) { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { if (!busy) { creating = false; editing = null } },
+            onDismissRequest = { if (!busy) { creating = false; editingId = null } },
             title = { Text(if (target == null) "New Docker host" else "Edit Docker host") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -438,7 +493,7 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                     val body = JSONObject().put("name", name.trim()).put("dockerType", type).put("dockerDaemon", daemon.trim())
                                     repository.saveDockerHost(body, target?.long("id"))
                                     creating = false
-                                    editing = null
+                                    editingId = null
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -451,25 +506,27 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     },
                 ) { Text(if (busy) "Saving…" else "Save") }
             },
-            dismissButton = { TextButton(enabled = !busy, onClick = { creating = false; editing = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { creating = false; editingId = null }) { Text("Cancel") } },
         )
     }
 
-    deleting?.let { host ->
-        ConfirmDialog("Delete Docker host?", "Monitors using this host stop working.", "Delete", destructive = true, onDismiss = { deleting = null }) {
-            if (!deletingBusy) {
-                deletingBusy = true
-                error = ""
-                deleting = null
-                scope.launch {
-                    try {
-                        repository.deleteDockerHost(host.long("id"))
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not delete host"
-                    } finally {
-                        deletingBusy = false
+    deletingId?.let { hostId ->
+        if (hosts.any { it.long("id") == hostId }) {
+            ConfirmDialog("Delete Docker host?", "Monitors using this host stop working.", "Delete", destructive = true, onDismiss = { deletingId = null }) {
+                if (!deletingBusy) {
+                    deletingBusy = true
+                    error = ""
+                    deletingId = null
+                    scope.launch {
+                        try {
+                            repository.deleteDockerHost(hostId)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.message ?: "Could not delete host"
+                        } finally {
+                            deletingBusy = false
+                        }
                     }
                 }
             }
@@ -481,11 +538,11 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
 private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
     val proxies by repository.proxies.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf<JSONObject?>(null) }
-    var creating by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<JSONObject?>(null) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deletingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var deletingBusy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf("") }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 30.dp)) {
         item {
@@ -515,39 +572,39 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Text(
-                            buildString {
-                                append(if (proxy.bool("active")) "Active" else "Inactive")
-                                if (proxy.bool("default")) append(" · default")
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (proxy.bool("default")) {
+                            Text(
+                                "Default proxy",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    IconButton(onClick = { editing = proxy }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
-                    IconButton(onClick = { deleting = proxy }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
+                    IconButton(onClick = { editingId = proxy.long("id") }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
+                    IconButton(onClick = { deletingId = proxy.long("id") }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
                 }
             }
         }
     }
 
-    if (creating || editing != null) {
-        val target = editing
-        var protocol by remember(target?.toString(), creating) { mutableStateOf(target?.str("protocol") ?: "http") }
-        var host by remember(target?.toString(), creating) { mutableStateOf(target?.str("host") ?: "") }
-        var port by remember(target?.toString(), creating) { mutableStateOf(target?.str("port") ?: "") }
-        var auth by remember(target?.toString(), creating) { mutableStateOf(target?.bool("auth") ?: false) }
-        var username by remember(target?.toString(), creating) { mutableStateOf(target?.str("username") ?: "") }
+    val editingProxy = editingId?.let { id -> proxies.firstOrNull { it.long("id") == id } }
+    if (creating || editingProxy != null) {
+        val target = editingProxy
+        var protocol by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("protocol") ?: "http") }
+        var host by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("host") ?: "") }
+        var port by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("port") ?: "") }
+        var auth by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.bool("auth") ?: false) }
+        var username by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("username") ?: "") }
         var password by remember(target?.toString(), creating) { mutableStateOf(target?.str("password") ?: "") }
-        var active by remember(target?.toString(), creating) { mutableStateOf(target?.bool("active") ?: true) }
-        var isDefault by remember(target?.toString(), creating) { mutableStateOf(target?.bool("default") ?: false) }
-        var applyExisting by remember(target?.toString(), creating) { mutableStateOf(target?.bool("applyExisting") ?: false) }
-        var dialogError by remember(target?.toString(), creating) { mutableStateOf("") }
+        var isDefault by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.bool("default") ?: false) }
+        var applyExisting by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.bool("applyExisting") ?: false) }
+        var dialogError by rememberSaveable(target?.toString(), creating) { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         val portNumber = port.toIntOrNull()
         val portValid = portNumber != null && portNumber in 1..65535
+        val authValid = !auth || (username.isNotBlank() && password.isNotBlank())
         AlertDialog(
-            onDismissRequest = { if (!busy) { creating = false; editing = null } },
+            onDismissRequest = { if (!busy) { creating = false; editingId = null } },
             title = { Text(if (target == null) "New proxy" else "Edit proxy") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -564,10 +621,14 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                     )
                     SwitchRow("Authentication", auth, { auth = it })
                     if (auth) {
-                        Field("Username", username, { username = it })
-                        PasswordField("Password", password, { password = it })
+                        Field("Username", username, { username = it; dialogError = "" })
+                        PasswordField(
+                            "Password",
+                            password,
+                            { password = it; dialogError = "" },
+                            supporting = if (!authValid) "Username and password are required when authentication is enabled." else null,
+                        )
                     }
-                    SwitchRow("Active", active, { active = it })
                     SwitchRow("Default proxy", isDefault, { isDefault = it })
                     SwitchRow("Apply to existing monitors", applyExisting, { applyExisting = it })
                     if (dialogError.isNotBlank()) {
@@ -578,7 +639,7 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
             },
             confirmButton = {
                 Button(
-                    enabled = host.isNotBlank() && portValid && !busy,
+                    enabled = host.isNotBlank() && portValid && authValid && !busy,
                     onClick = {
                         if (!busy) {
                             busy = true
@@ -593,12 +654,13 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                                         .put("auth", auth)
                                         .put("username", username)
                                         .put("password", password)
-                                        .put("active", active)
+                                        // Uptime Kuma 2.5.5 persists every proxy as active.
+                                        .put("active", true)
                                         .put("default", isDefault)
                                         .put("applyExisting", applyExisting)
                                     repository.saveProxy(body, target?.long("id"))
                                     creating = false
-                                    editing = null
+                                    editingId = null
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -611,25 +673,27 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
                     },
                 ) { Text(if (busy) "Saving…" else "Save") }
             },
-            dismissButton = { TextButton(enabled = !busy, onClick = { creating = false; editing = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { creating = false; editingId = null }) { Text("Cancel") } },
         )
     }
 
-    deleting?.let { proxy ->
-        ConfirmDialog("Delete proxy?", "Monitors using this proxy stop working.", "Delete", destructive = true, onDismiss = { deleting = null }) {
-            if (!deletingBusy) {
-                deletingBusy = true
-                error = ""
-                deleting = null
-                scope.launch {
-                    try {
-                        repository.deleteProxy(proxy.long("id"))
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not delete proxy"
-                    } finally {
-                        deletingBusy = false
+    deletingId?.let { proxyId ->
+        if (proxies.any { it.long("id") == proxyId }) {
+            ConfirmDialog("Delete proxy?", "Monitors using this proxy stop working.", "Delete", destructive = true, onDismiss = { deletingId = null }) {
+                if (!deletingBusy) {
+                    deletingBusy = true
+                    error = ""
+                    deletingId = null
+                    scope.launch {
+                        try {
+                            repository.deleteProxy(proxyId)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.message ?: "Could not delete proxy"
+                        } finally {
+                            deletingBusy = false
+                        }
                     }
                 }
             }
@@ -641,11 +705,11 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
 private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit) {
     val browsers by repository.remoteBrowsers.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf<JSONObject?>(null) }
-    var creating by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<JSONObject?>(null) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deletingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var deletingBusy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf("") }
     var testingId by remember { mutableStateOf<Long?>(null) }
     var testResults by remember { mutableStateOf<Map<Long, Pair<Boolean, String>>>(emptyMap()) }
 
@@ -677,8 +741,8 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                         Text(browser.str("name", "Browser"), style = MaterialTheme.typography.titleMedium)
                         Text(browser.str("url"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = { editing = browser }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
-                    IconButton(onClick = { deleting = browser }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
+                    IconButton(onClick = { editingId = browserId }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
+                    IconButton(onClick = { deletingId = browserId }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (testing) {
@@ -715,16 +779,17 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
         }
     }
 
-    if (creating || editing != null) {
-        val target = editing
-        var name by remember(target?.toString(), creating) { mutableStateOf(target?.str("name") ?: "") }
+    val editingBrowser = editingId?.let { id -> browsers.firstOrNull { it.long("id") == id } }
+    if (creating || editingBrowser != null) {
+        val target = editingBrowser
+        var name by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("name") ?: "") }
         var url by remember(target?.toString(), creating) { mutableStateOf(target?.str("url") ?: "") }
-        var dialogError by remember(target?.toString(), creating) { mutableStateOf("") }
+        var dialogError by rememberSaveable(target?.toString(), creating) { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         val trimmedUrl = url.trim()
         val urlValid = isValidRemoteBrowserUrl(trimmedUrl)
         AlertDialog(
-            onDismissRequest = { if (!busy) { creating = false; editing = null } },
+            onDismissRequest = { if (!busy) { creating = false; editingId = null } },
             title = { Text(if (target == null) "New remote browser" else "Edit remote browser") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -755,7 +820,7 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                                 try {
                                     repository.saveRemoteBrowser(JSONObject().put("name", name.trim()).put("url", trimmedUrl), target?.long("id"))
                                     creating = false
-                                    editing = null
+                                    editingId = null
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -768,25 +833,27 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
                     },
                 ) { Text(if (busy) "Saving…" else "Save") }
             },
-            dismissButton = { TextButton(enabled = !busy, onClick = { creating = false; editing = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(enabled = !busy, onClick = { creating = false; editingId = null }) { Text("Cancel") } },
         )
     }
 
-    deleting?.let { browser ->
-        ConfirmDialog("Delete remote browser?", "Real-browser monitors using it fall back to the default.", "Delete", destructive = true, onDismiss = { deleting = null }) {
-            if (!deletingBusy) {
-                deletingBusy = true
-                error = ""
-                deleting = null
-                scope.launch {
-                    try {
-                        repository.deleteRemoteBrowser(browser.long("id"))
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = e.message ?: "Could not delete browser"
-                    } finally {
-                        deletingBusy = false
+    deletingId?.let { browserId ->
+        if (browsers.any { it.long("id") == browserId }) {
+            ConfirmDialog("Delete remote browser?", "Real-browser monitors using it fall back to the default.", "Delete", destructive = true, onDismiss = { deletingId = null }) {
+                if (!deletingBusy) {
+                    deletingBusy = true
+                    error = ""
+                    deletingId = null
+                    scope.launch {
+                        try {
+                            repository.deleteRemoteBrowser(browserId)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.message ?: "Could not delete browser"
+                        } finally {
+                            deletingBusy = false
+                        }
                     }
                 }
             }

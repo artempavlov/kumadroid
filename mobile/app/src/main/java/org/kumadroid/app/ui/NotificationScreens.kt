@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +44,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.kumadroid.app.data.KumaRepository
-import org.kumadroid.app.data.KumaStatus
 import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.str
@@ -92,6 +92,7 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("threadId", "Thread ID"),
         NotificationField("postName", "Forum post name"),
         NotificationField("discordMessageTemplate", "Message template", multiline = true),
+        NotificationField("discordUseMessageTemplate", "Use message template", toggle = true),
         NotificationField("discordMessageFormat", "Message format"),
         NotificationField("disableUrl", "Disable URL button", toggle = true),
         NotificationField("discordSuppressNotifications", "Suppress notifications", toggle = true),
@@ -106,6 +107,7 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("slackUseTemplate", "Use message template", toggle = true),
         NotificationField("slackchannelnotify", "Notify channel", toggle = true),
         NotificationField("slackTemplate", "Message template", multiline = true),
+        NotificationField("slackbutton", "Legacy webhook URL (deprecated)", secret = true),
     ),
     "webhook" to listOf(
         NotificationField("webhookURL", "Webhook URL", secret = true),
@@ -215,6 +217,7 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("rocketchannel", "Channel"),
         NotificationField("rocketusername", "Username"),
         NotificationField("rocketiconemo", "Icon emoji"),
+        NotificationField("rocketbutton", "Legacy webhook URL (deprecated)", secret = true),
     ),
     "PagerDuty" to listOf(
         NotificationField("pagerdutyIntegrationKey", "Integration key", secret = true),
@@ -232,7 +235,6 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
 private fun emptyNotification(type: String = "telegram"): JSONObject = JSONObject()
     .put("name", "")
     .put("type", type)
-    .put("active", true)
     .put("isDefault", false)
     .put("applyExisting", false)
 
@@ -305,13 +307,23 @@ internal fun normalizeNotificationNumbers(raw: JSONObject, numericKeys: Set<Stri
     return out
 }
 
+private val notificationMetadataKeys = setOf(
+    "id", "user_id", "config", "is_default", "active", "isDefault",
+    "applyExisting", "type", "name",
+)
+
+/**
+ * Returns only provider configuration. Uptime Kuma stores the whole
+ * notification object as JSON, so the server's database columns and UI
+ * metadata must never be written back into the provider config.
+ */
 private fun snapshotConfigFor(raw: JSONObject, fields: List<NotificationField>, normalize: Boolean): JSONObject {
     val out = if (normalize) {
         normalizeNotificationNumbers(raw, fields.filter { it.numeric }.map { it.key }.toSet())
     } else {
         JSONObject(raw.toString())
     }
-    listOf("type", "name", "active", "isDefault", "applyExisting").forEach { out.remove(it) }
+    notificationMetadataKeys.forEach { out.remove(it) }
     return out
 }
 
@@ -335,9 +347,10 @@ internal fun notificationTypeLabel(type: String): String {
 fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: (Long?) -> Unit) {
     val notifications by repository.notifications.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var deleting by remember { mutableStateOf<JSONObject?>(null) }
+    var deletingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val deleting = deletingId?.let { id -> notifications.firstOrNull { it.long("id") == id } }
     var deletingBusy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf("") }
     var testingId by remember { mutableStateOf<Long?>(null) }
     var testResults by remember { mutableStateOf<Map<Long, Pair<Boolean, String>>>(emptyMap()) }
 
@@ -361,27 +374,16 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
         }
         items(notifications, key = { it.long("id") }) { notification ->
             val id = notification.long("id")
-            val active = notification.bool("active", true)
             val testing = testingId == id
             KumaCard(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                notification.str("name", "Notification"),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            StatusPill(
-                                status = if (active) KumaStatus.UP else -1,
-                                label = if (active) "Active" else "Disabled",
-                            )
-                        }
+                        Text(
+                            notification.str("name", "Notification"),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             notificationTypeLabel(notification.str("type")),
                             style = MaterialTheme.typography.bodySmall,
@@ -396,7 +398,7 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
                         }
                     }
                     IconButton(onClick = { onEdit(id) }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
-                    IconButton(onClick = { deleting = notification }) {
+                    IconButton(onClick = { deletingId = id }) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -444,12 +446,12 @@ fun NotificationsScreen(repository: KumaRepository, onBack: () -> Unit, onEdit: 
             "Monitors using “${notification.str("name", "this provider")}” stop sending alerts to it.",
             "Delete",
             destructive = true,
-            onDismiss = { if (!deletingBusy) deleting = null },
+            onDismiss = { if (!deletingBusy) deletingId = null },
         ) {
             if (!deletingBusy) {
                 deletingBusy = true
                 error = ""
-                deleting = null
+                deletingId = null
                 scope.launch {
                     try {
                         repository.deleteNotification(notification.long("id"))
@@ -506,40 +508,44 @@ private fun NotificationEditor(
 ) {
     val scope = rememberCoroutineScope()
     val initial = remember(notificationId) { JSONObject(source.toString()) }
-    var config by remember(notificationId) { mutableStateOf(JSONObject(initial.toString())) }
-    var type by remember(notificationId) { mutableStateOf(initial.str("type", "telegram")) }
-    var name by remember(notificationId) { mutableStateOf(initial.str("name")) }
-    var active by remember(notificationId) { mutableStateOf(initial.bool("active", true)) }
-    var isDefault by remember(notificationId) { mutableStateOf(initial.bool("isDefault")) }
-    var applyExisting by remember(notificationId) { mutableStateOf(initial.bool("applyExisting")) }
-    var rawMode by remember(notificationId) { mutableStateOf(notificationFields[initial.str("type")].isNullOrEmpty()) }
-    var rawText by remember(notificationId) { mutableStateOf(initial.toString(2)) }
-    var error by remember(notificationId) { mutableStateOf("") }
+    val initialFields = notificationFields[initial.str("type", "telegram")].orEmpty()
+    val initialConfig = remember(notificationId) {
+        snapshotConfigFor(initial, initialFields, normalize = initialFields.isNotEmpty())
+    }
+    // Provider configs (which can contain credentials) must not be written
+    // into saved instance state. The route stores only the notification ID,
+    // and the draft is rebuilt from repository state after process death.
+    var config by remember(notificationId) {
+        mutableStateOf(JSONObject(initialConfig.toString()))
+    }
+    var type by rememberSaveable(notificationId) { mutableStateOf(initial.str("type", "telegram")) }
+    var name by rememberSaveable(notificationId) { mutableStateOf(initial.str("name")) }
+    var isDefault by rememberSaveable(notificationId) { mutableStateOf(initial.bool("isDefault")) }
+    var applyExisting by rememberSaveable(notificationId) { mutableStateOf(initial.bool("applyExisting")) }
+    var rawMode by rememberSaveable(notificationId) { mutableStateOf(notificationFields[initial.str("type")].isNullOrEmpty()) }
+    var rawText by remember(notificationId) { mutableStateOf(initialConfig.toString(2)) }
+    var error by rememberSaveable(notificationId) { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
-    var testResult by remember { mutableStateOf("") }
-    var testOk by remember { mutableStateOf(false) }
+    var testResult by rememberSaveable(notificationId) { mutableStateOf("") }
+    var testOk by rememberSaveable(notificationId) { mutableStateOf(false) }
     var showDiscard by remember { mutableStateOf(false) }
     val isNew = notificationId == null
     val fields = notificationFields[type].orEmpty()
     val busy = saving || testing
 
     fun currentConfig(): JSONObject {
-        if (rawMode) {
-            val parsed = JSONObject(rawText)
-            parsed.put("type", type)
-            parsed.put("name", name.trim())
-            parsed.put("active", active)
-            parsed.put("isDefault", isDefault)
-            parsed.put("applyExisting", applyExisting)
-            return parsed
+        val out = if (rawMode) {
+            JSONObject(rawText)
+        } else {
+            JSONObject(config.toString())
         }
-        val out = JSONObject(config.toString())
+        notificationMetadataKeys.forEach { out.remove(it) }
         out.put("type", type)
         out.put("name", name.trim())
-        out.put("active", active)
         out.put("isDefault", isDefault)
         out.put("applyExisting", applyExisting)
+        if (rawMode) return out
         // Numeric fields are edited as text so a minus sign can be typed.
         // Convert them back to numbers (or drop blank ones) before sending.
         fields.filter { it.numeric }.forEach { field ->
@@ -568,9 +574,7 @@ private fun NotificationEditor(
             } else {
                 snapshotConfigFor(JSONObject(config.toString()), fields, normalize = true)
             }
-            if (rawMode) {
-                listOf("type", "name", "active", "isDefault", "applyExisting").forEach { parsed.remove(it) }
-            }
+            notificationMetadataKeys.forEach { parsed.remove(it) }
             parsed.toString()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -580,7 +584,6 @@ private fun NotificationEditor(
         return listOf(
             type,
             name,
-            active.toString(),
             isDefault.toString(),
             applyExisting.toString(),
             configKey,
@@ -588,17 +591,9 @@ private fun NotificationEditor(
     }
 
     val initialSnapshot = remember(notificationId) {
-        val initialType = initial.str("type", "telegram")
-        val initialFields = notificationFields[initialType].orEmpty()
-        val initialConfig = snapshotConfigFor(
-            JSONObject(initial.toString()),
-            initialFields,
-            normalize = initialFields.isNotEmpty(),
-        )
         listOf(
-            initialType,
+            initial.str("type", "telegram"),
             initial.str("name"),
-            initial.bool("active", true).toString(),
             initial.bool("isDefault").toString(),
             initial.bool("applyExisting").toString(),
             initialConfig.toString(),
@@ -629,13 +624,12 @@ private fun NotificationEditor(
             error = "Raw JSON is invalid. Fix it before switching to guided fields."
             return
         }
-        parsed.put("type", type)
+        notificationMetadataKeys.forEach { parsed.remove(it) }
         config = parsed
         rawMode = false
         error = ""
         testResult = ""
     }
-
     fun editRawJson() {
         val snapshot = try {
             currentConfig()
@@ -744,11 +738,11 @@ private fun NotificationEditor(
                                 JSONObject(config.toString())
                             }
                             if (nextConfig != null) {
+                                notificationMetadataKeys.forEach { nextConfig.remove(it) }
                                 val oldFieldKeys = notificationFields[type].orEmpty().map { it.key }.toSet()
                                 val newFieldKeys = notificationFields[newType].orEmpty().map { it.key }.toSet()
                                 (oldFieldKeys - newFieldKeys).forEach { nextConfig.remove(it) }
                                 type = newType
-                                nextConfig.put("type", newType)
                                 config = nextConfig
                                 rawMode = notificationFields[newType].isNullOrEmpty()
                                 rawText = nextConfig.toString(2)
@@ -758,12 +752,6 @@ private fun NotificationEditor(
                         },
                         dialogTitle = "Notification provider",
                         searchPlaceholder = "Search providers…",
-                    )
-                    SwitchRow(
-                        "Active",
-                        active,
-                        { active = it; testResult = "" },
-                        subtitle = "Disabled providers keep their settings but do not send alerts.",
                     )
                     SwitchRow("Default for new monitors", isDefault, { isDefault = it; testResult = "" })
                     SwitchRow("Apply to existing monitors", applyExisting, { applyExisting = it; testResult = "" })

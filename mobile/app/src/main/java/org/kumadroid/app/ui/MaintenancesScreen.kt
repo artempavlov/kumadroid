@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +42,15 @@ import kotlinx.coroutines.launch
 import org.kumadroid.app.data.KumaRepository
 import org.kumadroid.app.data.KumaStatus
 import org.kumadroid.app.data.Maintenance
+import org.json.JSONObject
+
+private val MaintenanceSaver = androidx.compose.runtime.saveable.Saver<Maintenance?, String>(
+    save = { it?.json?.toString().orEmpty() },
+    restore = { raw ->
+        if (raw.isEmpty()) null
+        else JSONObject(raw).let { obj -> Maintenance(obj.optLong("id"), obj) }
+    },
+)
 
 @Composable
 fun MaintenancesScreen(
@@ -54,7 +64,7 @@ fun MaintenancesScreen(
     var error by remember { mutableStateOf("") }
     var actingId by remember { mutableStateOf<Long?>(null) }
     var deleting by remember { mutableStateOf(false) }
-    var deleteTarget by remember { mutableStateOf<Maintenance?>(null) }
+    var deleteTarget by rememberSaveable(stateSaver = MaintenanceSaver) { mutableStateOf<Maintenance?>(null) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
         item {
@@ -90,13 +100,8 @@ fun MaintenancesScreen(
                             try {
                                 if (maintenance.active) repository.pauseMaintenance(maintenance.id)
                                 else repository.resumeMaintenance(maintenance.id)
-                                try {
-                                    repository.refreshAll()
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                    repository.notify("Maintenance updated, but the list could not be refreshed.")
-                                }
+                                // The server broadcasts maintenanceList after the
+                                // change; no extra full refresh is needed.
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (e: Exception) {

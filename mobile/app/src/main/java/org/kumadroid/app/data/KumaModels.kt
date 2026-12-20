@@ -8,6 +8,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /*
  * Uptime Kuma speaks JSON with a lot of optional, monitor-type specific fields.
@@ -173,6 +174,30 @@ data class Beat(val json: JSONObject) {
             else -> "${diff / 86_400_000}d ago"
         }
     }
+}
+
+/**
+ * Formats a server timestamp (incident createdDate, monitor createdDate, ...)
+ * in the device time zone. Uptime Kuma stores these values in UTC; older
+ * versions omit the trailing Z, so treat offset-less values as UTC.
+ */
+internal fun formatKumaTimestamp(
+    raw: String,
+    zone: ZoneId = ZoneId.systemDefault(),
+    fallback: String = raw,
+): String {
+    val value = raw.trim()
+    if (value.isEmpty()) return fallback
+    val normalized = value
+        .replace(' ', 'T')
+        .replace(Regex("([+-]\\d{2})$"), "$1:00")
+    val instant = runCatching { Instant.parse(normalized) }
+        .recoverCatching { OffsetDateTime.parse(normalized).toInstant() }
+        .recoverCatching { LocalDateTime.parse(normalized).toInstant(ZoneOffset.UTC) }
+        .getOrNull() ?: return fallback
+    return DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm", Locale.US)
+        .withZone(zone)
+        .format(instant)
 }
 
 object KumaStatus {

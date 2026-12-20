@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,9 +45,9 @@ import org.kumadroid.app.data.KumaRepository
 
 @Composable
 fun ServerScreen(repository: KumaRepository, onConnected: () -> Unit, onCancel: (() -> Unit)? = null) {
-    var url by remember { mutableStateOf(repository.serverUrl) }
-    var insecure by remember { mutableStateOf(repository.allowInsecureTls) }
-    var error by remember { mutableStateOf("") }
+    var url by rememberSaveable { mutableStateOf(repository.serverUrl) }
+    var insecure by rememberSaveable { mutableStateOf(repository.allowInsecureTls) }
+    var error by rememberSaveable { mutableStateOf("") }
     val status by repository.status.collectAsStateWithLifecycle()
     val statusMessage by repository.statusMessage.collectAsStateWithLifecycle()
     val profiles by repository.profiles.collectAsStateWithLifecycle()
@@ -195,12 +196,12 @@ fun ConnectingScreen(repository: KumaRepository, message: String, onEditServer: 
 
 @Composable
 fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
-    var username by remember { mutableStateOf(repository.username.value) }
+    var username by rememberSaveable { mutableStateOf(repository.username.value) }
     var password by remember { mutableStateOf("") }
     var totp by remember { mutableStateOf("") }
-    var needsTotp by remember { mutableStateOf(false) }
+    var needsTotp by rememberSaveable { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val status by repository.status.collectAsStateWithLifecycle()
     val statusMessage by repository.statusMessage.collectAsStateWithLifecycle()
@@ -311,11 +312,11 @@ fun LoginScreen(repository: KumaRepository, onEditServer: () -> Unit) {
 
 @Composable
 fun SetupScreen(repository: KumaRepository, onEditServer: () -> Unit) {
-    var username by remember { mutableStateOf("") }
+    var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     fun submit() {

@@ -115,11 +115,16 @@ internal fun sameServerUrl(first: String, second: String): Boolean {
 internal fun resolveImageUrl(serverUrl: String, path: String): HttpUrl {
     val value = path.trim()
     if (value.isEmpty()) throw KumaException("Image URL is empty")
-    val candidate = when {
-        value.startsWith("https://", ignoreCase = true) -> "https://" + value.substring(8)
-        value.contains("://") || value.startsWith("data:", ignoreCase = true) -> {
+    if (value.startsWith("data:", ignoreCase = true) ||
+        Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(value)
+    ) {
+        if (!value.startsWith("https://", ignoreCase = true)) {
             throw KumaException("Only HTTPS images are supported")
         }
+    }
+    val candidate = when {
+        value.startsWith("https://", ignoreCase = true) -> "https://" + value.substring(8)
+        value.contains("://") -> throw KumaException("Only HTTPS images are supported")
         else -> normalizeServerUrl(serverUrl).trimEnd('/') + "/" + value.trimStart('/')
     }
     val url = candidate.toHttpUrlOrNull() ?: throw KumaException("Invalid image URL")
@@ -128,6 +133,69 @@ internal fun resolveImageUrl(serverUrl: String, path: String): HttpUrl {
         throw KumaException("Image URL must not include credentials")
     }
     return url
+}
+
+/**
+ * Status page logos go either through Uptime Kuma's PNG data-URL upload path
+ * or into the page's icon field as an HTTPS URL / server-relative path.
+ */
+internal fun validateStatusPageLogo(serverUrl: String, logo: String): String? {
+    val value = logo.trim()
+    if (value.isEmpty()) return null
+    if (value.startsWith("data:", ignoreCase = true)) {
+        val prefix = "data:image/png;base64,"
+        // Uptime Kuma only recognizes the exact lowercase PNG data-URL prefix.
+        if (!value.startsWith(prefix)) {
+            return "Only PNG data URLs are accepted for uploaded logos."
+        }
+        val payload = value.substring(prefix.length)
+        if (payload.isEmpty()) return "The PNG logo data is empty."
+        val decoded = runCatching { java.util.Base64.getDecoder().decode(payload) }.getOrNull()
+            ?: return "The PNG logo data is not valid base64."
+        if (decoded.isEmpty()) return "The PNG logo data is empty."
+        return null
+    }
+    return runCatching { resolveImageUrl(serverUrl, value) }.exceptionOrNull()?.let { error ->
+        error.message?.takeIf { it.isNotBlank() } ?: "Invalid image URL"
+    }
+}
+
+private val NOTIFICATION_METADATA_KEYS = setOf(
+    "id", "user_id", "config", "is_default", "active", "isDefault", "applyExisting", "type", "name",
+)
+
+/**
+ * Flattens the provider config stored by Uptime Kuma into the shape used by
+ * the app. Server columns always win over stale metadata embedded in old
+ * config JSON: 2.5.5 never persists `active` from clients, `applyExisting` is
+ * a one-time action, and `isDefault` comes from the database column.
+ */
+internal fun normalizeNotification(raw: JSONObject): JSONObject {
+    val out = JSONObject(raw.toString())
+    val config = raw.opt("config")
+    if (config is String && config.isNotBlank()) {
+        runCatching { JSONObject(config) }.getOrNull()?.let { parsed ->
+            val keys = parsed.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key !in NOTIFICATION_METADATA_KEYS) out.put(key, parsed.get(key))
+            }
+            out.remove("config")
+        }
+    }
+    for (key in listOf("id", "user_id", "name", "type")) {
+        if (raw.has(key) && !raw.isNull(key)) out.put(key, raw.get(key))
+    }
+    out.put("active", raw.bool("active", true))
+    val isDefault = when {
+        raw.has("isDefault") -> raw.bool("isDefault")
+        raw.has("is_default") -> raw.bool("is_default")
+        else -> out.bool("isDefault", false)
+    }
+    out.put("isDefault", isDefault)
+    out.remove("is_default")
+    out.put("applyExisting", false)
+    return out
 }
 
 class KumaRepository(private val context: Context) {
@@ -1050,6 +1118,16 @@ class KumaRepository(private val context: Context) {
         return (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::Beat) }
     }
 
+    /**
+     * Uptime Kuma does not send `importantHeartbeatList` during login, so the
+     * detail screen has to request the first page explicitly.
+     */
+    suspend fun loadImportantBeats(id: Long, count: Int = 100): List<Beat> {
+        val list = getImportantBeats(id, 0, count)
+        importantBeats.update { it + (id to list) }
+        return list
+    }
+
     suspend fun getChartData(id: Long, periodHours: Int): List<JSONObject> {
         val ack = socket.requestObject("getMonitorChartData", id, periodHours)
         ensureOk(ack)
@@ -1126,8 +1204,12 @@ class KumaRepository(private val context: Context) {
                 oldRows.map { it.value }.distinct().forEach { value ->
                     deleteMonitorTag(id, monitorId, value)
                 }
-            } else if (oldRows.none { it.value == new.value }) {
-                editMonitorTag(id, monitorId, new.value)
+            } else {
+                val staleValues = oldRows.map { it.value }.distinct().filter { it != new.value }
+                staleValues.forEach { value -> deleteMonitorTag(id, monitorId, value) }
+                if (oldRows.none { it.value == new.value }) {
+                    addMonitorTag(id, monitorId, new.value)
+                }
             }
         }
         for ((id, new) in newById) {
@@ -1240,12 +1322,21 @@ class KumaRepository(private val context: Context) {
         } catch (_: Exception) {
             val pageId = config.long("id").takeIf { it > 0 } ?: temporaryStatusPageId.decrementAndGet()
             statusPages.update { current ->
+                val previous = current.firstOrNull {
+                    (pageId > 0 && it.id == pageId) ||
+                        it.slug.equals(slug, ignoreCase = true) ||
+                        it.slug.equals(nextSlug, ignoreCase = true)
+                }
+                val fallbackJob = JSONObject(config.toString())
+                if (!fallbackJob.has("published") && previous != null) {
+                    fallbackJob.put("published", previous.published)
+                }
                 val filtered = current.filterNot {
                     (pageId > 0 && it.id == pageId) ||
                         it.slug.equals(slug, ignoreCase = true) ||
                         it.slug.equals(nextSlug, ignoreCase = true)
                 }
-                (filtered + StatusPage(pageId, JSONObject(config.toString())))
+                (filtered + StatusPage(pageId, fallbackJob))
                     .sortedBy { it.title.lowercase() }
             }
             notify("Status page saved, but the list could not be refreshed.")
@@ -1253,14 +1344,19 @@ class KumaRepository(private val context: Context) {
         return ack.optJSONArray("publicGroupList") ?: JSONArray()
     }
 
+    /**
+     * Image and public status-page requests must never follow redirects: a
+     * redirect could point at another origin or at the authenticated server.
+     */
+    private fun noRedirectClient(): OkHttpClient = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     suspend fun fetchImage(path: String): ByteArray = withContext(Dispatchers.IO) {
         val url = resolveImageUrl(serverUrl, path)
         val request = Request.Builder().url(url).get().build()
-        val noRedirectClient = http.newBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
-        noRedirectClient.newCall(request).execute().use { response ->
+        noRedirectClient().newCall(request).execute().use { response ->
             if (response.code in 300..399) throw KumaException("Image redirects are not allowed")
             if (!response.isSuccessful) throw KumaException("Image not available (${response.code})")
             response.body?.bytes() ?: throw KumaException("Empty image response")
@@ -1270,7 +1366,8 @@ class KumaRepository(private val context: Context) {
     suspend fun fetchStatusPageData(slug: String): JSONObject = withContext(Dispatchers.IO) {
         val base = normalizeServerUrl(serverUrl).trimEnd('/')
         val request = Request.Builder().url("$base/api/status-page/$slug").get().build()
-        http.newCall(request).execute().use { response ->
+        noRedirectClient().newCall(request).execute().use { response ->
+            if (response.code in 300..399) throw KumaException("Status page redirects are not allowed")
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw KumaException("Status page not found")
             JSONObject(body)
@@ -1280,7 +1377,8 @@ class KumaRepository(private val context: Context) {
     suspend fun fetchStatusPageHeartbeats(slug: String): JSONObject = withContext(Dispatchers.IO) {
         val base = normalizeServerUrl(serverUrl).trimEnd('/')
         val request = Request.Builder().url("$base/api/status-page/heartbeat/$slug").get().build()
-        http.newCall(request).execute().use { response ->
+        noRedirectClient().newCall(request).execute().use { response ->
+            if (response.code in 300..399) throw KumaException("Status page redirects are not allowed")
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw KumaException("Status page heartbeat data not found")
             JSONObject(body)
@@ -1501,24 +1599,6 @@ class KumaRepository(private val context: Context) {
         ensureOk(socket.requestObject("disable2FA", password))
     }
 
-    private fun normalizeNotification(raw: JSONObject): JSONObject {
-        val out = JSONObject(raw.toString())
-        val config = raw.opt("config")
-        if (config is String && config.isNotBlank()) {
-            runCatching { JSONObject(config) }.getOrNull()?.let { parsed ->
-                val keys = parsed.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    out.put(key, parsed.get(key))
-                }
-                out.remove("config")
-            }
-        }
-        out.put("active", raw.bool("active", out.bool("active", true)))
-        out.put("isDefault", raw.bool("isDefault", out.bool("isDefault", false)))
-        return out
-    }
-
     private fun ensureOk(ack: JSONObject) {
         if (ack.length() == 0 || !ack.bool("ok", false)) {
             throw KumaException(friendlyServerMessage(ack.opt("msg"), "Request failed"))
@@ -1632,8 +1712,26 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun removeCloudflaredToken() {
+        val hadToken = cloudflaredToken.value.isNotBlank()
         socket.emit("cloudflared_removeToken")
-        cloudflaredToken.value = ""
+        if (!hadToken) {
+            cloudflaredToken.value = ""
+            return
+        }
+        // The server does not acknowledge removeToken. Rejoining makes it emit
+        // the stored token, so retry the join until the server reports that the
+        // setting is actually empty rather than clearing the local value
+        // optimistically or racing a single join against the async write.
+        val cleared = withTimeoutOrNull(5_000) {
+            while (cloudflaredToken.value.isNotBlank()) {
+                socket.emit("cloudflared_join")
+                delay(400)
+            }
+            true
+        }
+        if (cleared != true) {
+            throw KumaException("Could not confirm that the Cloudflare Tunnel token was removed.")
+        }
     }
 
     private fun sortMonitors(list: List<Monitor>): List<Monitor> {

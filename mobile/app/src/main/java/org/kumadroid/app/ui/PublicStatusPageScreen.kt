@@ -66,6 +66,7 @@ import org.kumadroid.app.data.Beat
 import org.kumadroid.app.data.KumaRepository
 import org.kumadroid.app.data.KumaStatus
 import org.kumadroid.app.data.bool
+import org.kumadroid.app.data.formatKumaTimestamp
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.num
 import org.kumadroid.app.data.str
@@ -94,11 +95,13 @@ internal fun certificateExpiryStatus(monitor: JSONObject): CertificateExpiryStat
     // Uptime Kuma sends "" and validCert=false when a monitor has no
     // certificate data. Only a numeric days value means there is a badge to show.
     val days = (monitor.opt("certExpiryDaysRemaining") as? Number)?.toInt() ?: return null
+    // Upstream renders the certificate badge only for a truthy remaining
+    // day count; 0 hides the badge.
+    if (days == 0) return null
     val valid = monitor.optBoolean("validCert", true)
     val message = when {
         !valid -> "Certificate invalid"
         days < 0 -> "Certificate expired"
-        days == 0 -> "Certificate expires today"
         else -> "Certificate expires in $days days"
     }
     return CertificateExpiryStatus(message, valid && days > 7)
@@ -547,7 +550,7 @@ private fun IncidentCard(incident: JSONObject) {
         val created = incident.str("createdDate")
         if (created.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
-            Text(created.replace("T", " ").take(16), style = MaterialTheme.typography.labelSmall)
+            Text(formatKumaTimestamp(created), style = MaterialTheme.typography.labelSmall)
         }
     }
 }

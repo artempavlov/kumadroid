@@ -50,6 +50,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +78,7 @@ import org.kumadroid.app.data.bool
 import org.kumadroid.app.data.long
 import org.kumadroid.app.data.num
 import org.kumadroid.app.data.str
+import org.kumadroid.app.data.validateStatusPageLogo
 
 private val nextGroupUid = AtomicLong(1L)
 private val editSlugPattern = Regex("^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -86,6 +89,65 @@ private data class PageGroup(
     val name: String,
     val monitors: List<PageMonitorRef>,
     val uid: Long = nextGroupUid.getAndIncrement(),
+)
+
+private val PageGroupListSaver = Saver<List<PageGroup>, String>(
+    save = { groups ->
+        JSONArray().apply {
+            groups.forEach { group ->
+                put(
+                    JSONObject()
+                        .put("id", group.id ?: JSONObject.NULL)
+                        .put("name", group.name)
+                        .put(
+                            "monitors",
+                            JSONArray().apply {
+                                group.monitors.forEach { ref ->
+                                    put(
+                                        JSONObject()
+                                            .put("id", ref.id)
+                                            .put("sendUrl", ref.sendUrl)
+                                            .put("url", ref.url),
+                                    )
+                                }
+                            },
+                        ),
+                )
+            }
+        }.toString()
+    },
+    restore = { raw ->
+        val array = JSONArray(raw)
+        (0 until array.length()).mapNotNull { index ->
+            val obj = array.optJSONObject(index) ?: return@mapNotNull null
+            val monitorArray = obj.optJSONArray("monitors") ?: JSONArray()
+            val refs = (0 until monitorArray.length()).mapNotNull { refIndex ->
+                val ref = monitorArray.optJSONObject(refIndex) ?: return@mapNotNull null
+                PageMonitorRef(
+                    id = ref.long("id"),
+                    sendUrl = ref.bool("sendUrl"),
+                    url = ref.str("url"),
+                )
+            }
+            PageGroup(
+                id = if (obj.has("id") && !obj.isNull("id")) obj.long("id").takeIf { it > 0 } else null,
+                name = obj.str("name"),
+                monitors = refs,
+            )
+        }
+    },
+)
+
+private val IntPairNullableSaver = Saver<Pair<Int, Int>?, String>(
+    save = { it?.let { pair -> "${pair.first},${pair.second}" }.orEmpty() },
+    restore = { raw ->
+        val parts = raw.split(',')
+        if (parts.size != 2) null else {
+            val first = parts[0].toIntOrNull()
+            val second = parts[1].toIntOrNull()
+            if (first == null || second == null) null else first to second
+        }
+    },
 )
 
 @Composable
@@ -99,38 +161,43 @@ fun StatusPageEditScreen(
     val monitors by repository.monitors.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var loading by remember { mutableStateOf(true) }
+    var loading by rememberSaveable { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-    var info by remember { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf("") }
+    var info by rememberSaveable { mutableStateOf("") }
 
-    var title by remember { mutableStateOf("") }
-    var slugValue by remember { mutableStateOf(slug) }
-    var description by remember { mutableStateOf("") }
-    var logo by remember { mutableStateOf("") }
-    var theme by remember { mutableStateOf("auto") }
-    var autoRefresh by remember { mutableStateOf("300") }
-    var showTags by remember { mutableStateOf(false) }
-    var showPoweredBy by remember { mutableStateOf(true) }
-    var showOnlyLastHeartbeat by remember { mutableStateOf(false) }
-    var showCertificateExpiry by remember { mutableStateOf(false) }
-    var footerText by remember { mutableStateOf("") }
-    var customCss by remember { mutableStateOf("") }
-    var rssTitle by remember { mutableStateOf("") }
-    var analyticsType by remember { mutableStateOf("") }
-    var analyticsId by remember { mutableStateOf("") }
-    var analyticsScriptUrl by remember { mutableStateOf("") }
-    var domains by remember { mutableStateOf("") }
-    var groups by remember { mutableStateOf<List<PageGroup>>(emptyList()) }
-    var groupsLoaded by remember { mutableStateOf(false) }
-    var reloadKey by remember { mutableStateOf(0) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var slugValue by rememberSaveable(slug) { mutableStateOf(slug) }
+    var description by rememberSaveable { mutableStateOf("") }
+    var logo by rememberSaveable { mutableStateOf("") }
+    var theme by rememberSaveable { mutableStateOf("auto") }
+    var autoRefresh by rememberSaveable { mutableStateOf("300") }
+    var showTags by rememberSaveable { mutableStateOf(false) }
+    var showPoweredBy by rememberSaveable { mutableStateOf(true) }
+    var showOnlyLastHeartbeat by rememberSaveable { mutableStateOf(false) }
+    var showCertificateExpiry by rememberSaveable { mutableStateOf(false) }
+    var footerText by rememberSaveable { mutableStateOf("") }
+    var customCss by rememberSaveable { mutableStateOf("") }
+    var rssTitle by rememberSaveable { mutableStateOf("") }
+    var analyticsType by rememberSaveable { mutableStateOf("") }
+    var analyticsId by rememberSaveable { mutableStateOf("") }
+    var analyticsScriptUrl by rememberSaveable { mutableStateOf("") }
+    var domains by rememberSaveable { mutableStateOf("") }
+    var groups by rememberSaveable(stateSaver = PageGroupListSaver) { mutableStateOf<List<PageGroup>>(emptyList()) }
+    var groupsLoaded by rememberSaveable { mutableStateOf(false) }
+    var reloadKey by rememberSaveable { mutableStateOf(0) }
+    var loadedReloadKey by rememberSaveable { mutableStateOf<Int?>(null) }
 
-    var showAddGroup by remember { mutableStateOf(false) }
-    var addMonitorsTo by remember { mutableStateOf<Int?>(null) }
-    var monitorSettings by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var pendingDeleteGroup by remember { mutableStateOf<Int?>(null) }
-    var initialSnapshot by remember { mutableStateOf<String?>(null) }
+    var showAddGroup by rememberSaveable { mutableStateOf(false) }
+    var addMonitorsTo by rememberSaveable { mutableStateOf<Int?>(null) }
+    var monitorSettings by rememberSaveable(stateSaver = IntPairNullableSaver) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var pendingDeleteGroup by rememberSaveable { mutableStateOf<Int?>(null) }
+    var initialSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var showDiscard by remember { mutableStateOf(false) }
+    var loadedConfig by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
+    var loadedIcon by rememberSaveable { mutableStateOf("") }
+    var logoDirty by rememberSaveable { mutableStateOf(false) }
+    var showHiddenUrlConfirm by rememberSaveable { mutableStateOf(false) }
 
     fun stateKey(): String = listOf(
         title,
@@ -199,6 +266,7 @@ fun StatusPageEditScreen(
                         }
                     }
                     logo = dataUrl
+                    logoDirty = true
                     error = ""
                     info = "Logo image selected. Save the page to upload it."
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -211,11 +279,14 @@ fun StatusPageEditScreen(
     }
 
     fun applyConfig(config: JSONObject) {
+        loadedConfig = JSONObject(config.toString())
         title = config.str("title")
         slugValue = config.str("slug", slug)
         description = config.str("description")
         val configuredIcon = config.str("icon")
-        logo = if (configuredIcon.isBlank() || configuredIcon.substringBefore('?') == "/icon.svg") "" else configuredIcon
+        loadedIcon = configuredIcon
+        logoDirty = false
+        logo = if (configuredIcon == "/icon.svg") "" else configuredIcon
         theme = config.str("theme", "auto")
         autoRefresh = config.num("autoRefreshInterval", 300).toString()
         showTags = config.bool("showTags")
@@ -252,6 +323,10 @@ fun StatusPageEditScreen(
     }
 
     LaunchedEffect(slug, reloadKey) {
+        if (initialSnapshot != null && loadedReloadKey == reloadKey) {
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         groupsLoaded = false
         error = ""
@@ -273,6 +348,7 @@ fun StatusPageEditScreen(
             if (groupsLoaded) {
                 error = ""
                 initialSnapshot = stateKey()
+                loadedReloadKey = reloadKey
             } else {
                 error = "Could not load monitor groups. Reopen this page and try again."
             }
@@ -285,7 +361,7 @@ fun StatusPageEditScreen(
         }
     }
 
-    fun save() {
+    fun save(confirmHiddenUrls: Boolean = false) {
         if (saving) return
         val normalizedSlug = slugValue.trim().lowercase()
         if (title.isBlank() || normalizedSlug.isBlank()) {
@@ -304,20 +380,35 @@ fun StatusPageEditScreen(
             error = "Group names cannot be blank."
             return
         }
+        val trimmedLogo = logo.trim()
+        validateStatusPageLogo(repository.serverUrl, trimmedLogo)?.let {
+            error = it
+            return
+        }
         val refreshInterval = if (autoRefresh.isBlank()) 300 else autoRefresh.trim().toIntOrNull()
         if (refreshInterval == null || refreshInterval < 5) {
             error = "Auto refresh interval must be a whole number of at least 5 seconds."
+            return
+        }
+        // Uptime Kuma 2.5.5's public page API omits custom_url whenever
+        // sendUrl is disabled, while saveStatusPage rebuilds every
+        // monitor_group row. Warn before a save can silently clear one.
+        val mayHaveHiddenUrls = groups.any { group -> group.monitors.any { !it.sendUrl } }
+        if (mayHaveHiddenUrls && !confirmHiddenUrls) {
+            showHiddenUrlConfirm = true
             return
         }
         saving = true
         scope.launch {
             error = ""
             try {
-                val config = JSONObject()
+                // Start from the server's editable config so unknown/forward-
+                // compatible fields survive a round-trip through the editor.
+                val config = JSONObject((loadedConfig ?: JSONObject()).toString())
                     .put("slug", normalizedSlug)
                     .put("title", title.trim())
                     .put("description", description)
-                    .put("logo", logo.trim())
+                    .put("logo", trimmedLogo)
                     .put("theme", theme)
                     .put("autoRefreshInterval", refreshInterval)
                     .put("showTags", showTags)
@@ -338,9 +429,11 @@ fun StatusPageEditScreen(
                         val refJson = JSONObject()
                             .put("id", ref.id)
                             .put("sendUrl", ref.sendUrl)
-                        val monitorUrl = monitors.firstOrNull { it.id == ref.id }?.url.orEmpty()
+                        // Keep the URL we actually loaded or the user typed.
+                        // Never compare against the monitor list (which may be
+                        // incomplete) or invent a URL from another source.
                         val customUrl = ref.url.trim()
-                        if (customUrl.isNotBlank() && customUrl != monitorUrl) {
+                        if (customUrl.isNotBlank()) {
                             refJson.put("url", customUrl)
                         }
                         refs.put(refJson)
@@ -352,7 +445,15 @@ fun StatusPageEditScreen(
                             .put("monitorList", refs),
                     )
                 }
-                val saved = repository.saveStatusPage(slug, config, logo.trim(), groupArray)
+                // Preserve the default icon when the user did not edit the logo.
+                // Uptime Kuma stores an empty icon as /icon.svg, but sending the
+                // original value avoids an unnecessary write/lossy round-trip.
+                val imageDataUrl = when {
+                    trimmedLogo.startsWith("data:", ignoreCase = true) -> trimmedLogo
+                    trimmedLogo.isEmpty() && !logoDirty && loadedIcon.isNotBlank() -> loadedIcon
+                    else -> trimmedLogo
+                }
+                val saved = repository.saveStatusPage(slug, config, imageDataUrl, groupArray)
                 if (!applyGroups(saved)) {
                     repository.notify("Status page saved, but the groups could not be refreshed.")
                 }
@@ -380,8 +481,9 @@ fun StatusPageEditScreen(
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp)) {
         item {
             TopBar("Edit status page", subtitle = "/$slug", onBack = { attemptBack() }) {
-                IconButton(onClick = { onPreview(slug) }) { Icon(Icons.Default.Visibility, contentDescription = "Preview") }
-                IconButton(onClick = { onIncidents(slug) }) { Icon(Icons.Default.Report, contentDescription = "Incidents") }
+                val previewSlug = slugValue.trim().lowercase().ifBlank { slug }
+                IconButton(onClick = { onPreview(previewSlug) }) { Icon(Icons.Default.Visibility, contentDescription = "Preview") }
+                IconButton(onClick = { onIncidents(previewSlug) }) { Icon(Icons.Default.Report, contentDescription = "Incidents") }
                 TextButton(onClick = { save() }, enabled = !saving && groupsLoaded) {
                     Text(if (saving) "Saving…" else "Save", color = KumaColors.Brand, fontWeight = FontWeight.Bold)
                 }
@@ -451,9 +553,9 @@ fun StatusPageEditScreen(
                     Field(
                         "Logo URL",
                         logo,
-                        { logo = it },
+                        { logo = it; logoDirty = true },
                         placeholder = "https://example.com/logo.png",
-                        supporting = "Enter a public image URL or choose a PNG below.",
+                        supporting = "Enter a public HTTPS image URL, a server-relative path, or choose a PNG below.",
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -461,7 +563,7 @@ fun StatusPageEditScreen(
                         Text("Choose PNG")
                     }
                     if (logo.startsWith("data:image/")) {
-                        TextButton(onClick = { logo = "" }) { Text("Remove image") }
+                        TextButton(onClick = { logo = ""; logoDirty = true }) { Text("Remove image") }
                     }
                 }
                 PickerField(
@@ -620,6 +722,19 @@ fun StatusPageEditScreen(
         }
     }
 
+    if (showHiddenUrlConfirm) {
+        ConfirmDialog(
+            title = "Save status page?",
+            message = "Uptime Kuma 2.5.5 does not expose custom URLs for monitors with \"Show URL\" turned off, and saving rebuilds all monitor groups. Any hidden custom URL on this page will be cleared.",
+            confirmLabel = "Save anyway",
+            destructive = true,
+            onDismiss = { showHiddenUrlConfirm = false },
+        ) {
+            showHiddenUrlConfirm = false
+            save(confirmHiddenUrls = true)
+        }
+    }
+
     if (showDiscard) {
         ConfirmDialog(
             title = "Discard changes?",
@@ -760,8 +875,8 @@ private fun MonitorPickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (List<Long>) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var selected by rememberSaveable(stateSaver = LongSetSaver) { mutableStateOf<Set<Long>>(emptySet()) }
     val visible = monitors.filter {
         query.isBlank() || it.name.contains(query, ignoreCase = true) || it.type.contains(query, ignoreCase = true)
     }
@@ -821,8 +936,8 @@ private fun MonitorRefDialog(
     onDismiss: () -> Unit,
     onConfirm: (PageMonitorRef) -> Unit,
 ) {
-    var sendUrl by remember { mutableStateOf(ref.sendUrl) }
-    var url by remember { mutableStateOf(ref.url) }
+    var sendUrl by rememberSaveable(ref.id, ref.sendUrl, ref.url) { mutableStateOf(ref.sendUrl) }
+    var url by rememberSaveable(ref.id, ref.sendUrl, ref.url) { mutableStateOf(ref.url) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(monitor?.name ?: "Monitor #${ref.id}") },
@@ -863,7 +978,7 @@ fun TextInputDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    var value by remember { mutableStateOf(initial) }
+    var value by rememberSaveable(initial) { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
