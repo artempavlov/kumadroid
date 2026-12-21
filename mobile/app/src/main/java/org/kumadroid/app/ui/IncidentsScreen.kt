@@ -322,7 +322,7 @@ fun IncidentsScreen(repository: KumaRepository, slug: String, onBack: () -> Unit
     if (showEditor) {
         IncidentEditorDialog(
             initial = editing,
-            saving = savingEditor,
+            saving = savingEditor || loading || acting,
             error = editorError,
             onDismiss = { if (!savingEditor) showEditor = false },
             onSave = { payload ->
@@ -455,10 +455,11 @@ private fun IncidentEditorDialog(
     onDismiss: () -> Unit,
     onSave: (JSONObject) -> Unit,
 ) {
-    var title by rememberSaveable(initial?.toString()) { mutableStateOf(initial?.optString("title").orEmpty()) }
-    var content by rememberSaveable(initial?.toString()) { mutableStateOf(initial?.optString("content").orEmpty()) }
-    var style by rememberSaveable(initial?.toString()) { mutableStateOf(initial?.optString("style", "warning") ?: "warning") }
-    var pin by rememberSaveable(initial?.toString()) { mutableStateOf(initial?.bool("pin", true) ?: true) }
+    val editKey = initial?.optLong("id")
+    var title by rememberSaveable(editKey) { mutableStateOf(initial?.optString("title").orEmpty()) }
+    var content by rememberSaveable(editKey) { mutableStateOf(initial?.optString("content").orEmpty()) }
+    var style by rememberSaveable(editKey) { mutableStateOf(initial?.optString("style", "warning") ?: "warning") }
+    var pin by rememberSaveable(editKey) { mutableStateOf(initial?.bool("pin", true) ?: true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

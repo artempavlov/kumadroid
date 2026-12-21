@@ -189,6 +189,12 @@ internal fun pingChartData(
     )
 }
 
+internal fun formatMonitorTimeout(json: JSONObject): String {
+    val value = json.dbl("timeout") ?: 48.0
+    if (value == 0.0) return "Disabled"
+    return if (value % 1.0 == 0.0) "${value.toLong()}s" else "${value}s"
+}
+
 /** Counts leaf monitor descendants under [rootId]; groups are containers, not monitors. */
 internal fun countDescendantMonitors(monitors: List<Monitor>, rootId: Long): Int {
     val childrenByParent = monitors.groupBy { it.parent }
@@ -900,7 +906,7 @@ fun MonitorDetailScreen(
                     InfoRow("Heartbeat interval", humanInterval(monitor.interval))
                     InfoRow("Retry interval", humanInterval(monitor.json.num("retryInterval", 60)))
                     InfoRow("Max retries", monitor.json.num("maxretries").toString())
-                    InfoRow("Timeout", "${monitor.json.num("timeout", 48)}s")
+                    InfoRow("Timeout", formatMonitorTimeout(monitor.json))
                     InfoRow("Upside down", if (monitor.json.bool("upsideDown")) "Yes" else "No")
                     val createdDate = monitor.json.str("createdDate")
                     if (createdDate.isNotBlank()) InfoRow("Created", formatKumaTimestamp(createdDate))
@@ -966,15 +972,20 @@ fun MonitorDetailScreen(
             destructive = true,
             onDismiss = { confirmDelete = false },
             onConfirm = {
-                error = ""
-                scope.launch {
-                    try {
-                        repository.deleteMonitor(monitor.id, true)
-                        onDeleted()
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = e.message ?: "Delete failed"
+                if (!actionBusy) {
+                    actionBusy = true
+                    error = ""
+                    scope.launch {
+                        try {
+                            repository.deleteMonitor(monitor.id, true)
+                            onDeleted()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.message ?: "Delete failed"
+                        } finally {
+                            actionBusy = false
+                        }
                     }
                 }
             },
@@ -992,31 +1003,36 @@ fun MonitorDetailScreen(
             destructive = true,
             onDismiss = { confirmClear = null },
             onConfirm = {
-                error = ""
-                scope.launch {
-                    try {
-                        if (what == "events") {
-                            repository.clearEvents(monitor.id)
-                            try {
-                                history = repository.getMonitorBeats(monitor.id, historyHours)
-                                repository.loadImportantBeats(monitor.id)
+                if (!actionBusy) {
+                    actionBusy = true
+                    error = ""
+                    scope.launch {
+                        try {
+                            if (what == "events") {
+                                repository.clearEvents(monitor.id)
+                                try {
+                                    history = repository.getMonitorBeats(monitor.id, historyHours)
+                                    repository.loadImportantBeats(monitor.id)
+                                    historyError = ""
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    historyError = e.message ?: "Events cleared, but heartbeats could not be reloaded"
+                                }
+                            } else {
+                                repository.clearHeartbeats(monitor.id)
+                                history = emptyList()
+                                chart = emptyList()
                                 historyError = ""
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                historyError = e.message ?: "Events cleared, but heartbeats could not be reloaded"
+                                chartError = ""
                             }
-                        } else {
-                            repository.clearHeartbeats(monitor.id)
-                            history = emptyList()
-                            chart = emptyList()
-                            historyError = ""
-                            chartError = ""
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.message ?: "Action failed"
+                        } finally {
+                            actionBusy = false
                         }
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = e.message ?: "Action failed"
                     }
                 }
             },

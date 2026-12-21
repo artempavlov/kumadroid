@@ -62,6 +62,11 @@ absolute paths into project configuration.
 - A session token belongs to one server profile. `KumaRepository` loads only the active
   profile's token when connecting or switching servers. Compare profile URLs with
   `sameServerUrl`: scheme/host are case-insensitive, while URL paths are case-sensitive.
+  `SecretStore` encrypts credentials with Android Keystore AES/GCM using provider-generated IVs
+  (`cipher.init(ENCRYPT_MODE, key)` + `cipher.iv`) because KeyStore rejects caller-supplied IVs
+  under default randomized encryption. Entering server editing from Setup/Connecting/Login
+  snapshots profiles via `beginServerEditing(clearCurrentUrl = false)` so canceling restores the
+  previous profile.
 - `KumaSocket` uses an unbounded event channel so `afterLogin` bursts on servers with many monitors
   never drop initial lists (`monitorList`, `statusPageList`, `notificationList`, `maintenanceList`).
 - Reply to the server's `initServerTimezone` event with the device's IANA time zone ID
@@ -125,7 +130,12 @@ absolute paths into project configuration.
   per-request timeout 1..60, `responseMaxLength` 0..1048576, interval/retry at least 1,
   real-browser `screenshot_delay` >=0 and below half the interval in ms, valid accepted HTTP
   (100..599) / WebSocket (1000..4999) status codes/ranges, Radius credentials/station IDs,
-  Globalping hostname rules, and gRPC metadata editing. Use WHATWG-style URL checks (allow
+  Globalping hostname rules, `system-service`/`pm2` name rules, and gRPC metadata editing. Use
+  strict RFC 8259 JSON validation (`isValidJson`/`isValidJsonObject`) rather than lenient
+  `JSONTokener` parsing for HTTP JSON body, HTTP headers, and MongoDB `databaseQuery`. Scope
+  ping-only and NTP-only numeric bounds checks in `MonitorEditScreen` to applicable monitor types,
+  and diff monitor tags by `(tagId, value)` pair so monitors with multiple values for the same tag
+  keep all of them intact. Use WHATWG-style URL checks (allow
   underscores/Unicode hosts, validate port 0..65535, reject whitespace/control chars and unbracketed
   IPv6 colons). MongoDB `databaseQuery` must be valid JSON. Globalping validates subtype/protocol,
   TCP/DNS ports, HTTP method HEAD/GET/OPTIONS, auth none/basic/bearer/oauth2-cc (including OAuth

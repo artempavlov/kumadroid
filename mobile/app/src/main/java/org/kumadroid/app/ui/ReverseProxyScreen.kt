@@ -21,6 +21,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,7 +50,7 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
     var token by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var settingsLoadError by remember { mutableStateOf("") }
-    var settingsReloadKey by remember { mutableStateOf(0) }
+    var settingsReloadKey by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var askPassword by remember { mutableStateOf(false) }
     var stopDisabledAuth by remember { mutableStateOf(false) }
@@ -91,6 +92,7 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
     }
 
     fun start() {
+        if (busy) return
         busy = true
         error = ""
         scope.launch {
@@ -184,7 +186,7 @@ fun ReverseProxyScreen(repository: KumaRepository, onBack: () -> Unit, onOpenGen
                         { token = it },
                         placeholder = "eyJhIjoi…",
                         supporting = if (running) "Stop the tunnel to change the token." else "Token from the Cloudflare Zero Trust dashboard.",
-                        enabled = !running,
+                        enabled = !running && !busy,
                     )
                     Spacer(Modifier.height(12.dp))
                     Button(

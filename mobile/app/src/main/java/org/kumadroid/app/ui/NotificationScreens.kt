@@ -45,6 +45,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.kumadroid.app.data.KumaRepository
@@ -457,6 +458,38 @@ private data class PendingProviderSwitch(
     val plan: NotificationProviderSwitchPlan,
 )
 
+/**
+ * Trims single-line guided fields and validates required values, http(s) URLs,
+ * and SMTP recipients before testing or saving a notification provider.
+ */
+internal fun validateAndNormalizeGuidedNotification(type: String, config: JSONObject): JSONObject {
+    val fields = notificationFields[type].orEmpty()
+    for (field in fields) {
+        if (!field.multiline && !field.toggle && !field.numeric && config.has(field.key) && !config.isNull(field.key)) {
+            val raw = config.opt(field.key)
+            if (raw is String) {
+                config.put(field.key, raw.trim())
+            }
+        }
+        val value = config.str(field.key).trim()
+        if (field.required && value.isBlank()) {
+            throw IllegalArgumentException("${field.label} is required.")
+        }
+        if (field.url && value.isNotBlank()) {
+            val parsed = value.toHttpUrlOrNull()
+            val validScheme = parsed != null && (parsed.scheme == "http" || parsed.scheme == "https")
+            if (!validScheme || parsed!!.host.isBlank()) {
+                throw IllegalArgumentException("${field.label} must be a valid http(s) URL.")
+            }
+        }
+    }
+    // Upstream SMTP.vue requires a recipient only when To, CC and BCC are all empty.
+    if (type == "smtp" && listOf("smtpTo", "smtpCC", "smtpBCC").all { config.str(it).isBlank() }) {
+        throw IllegalArgumentException("Enter at least one recipient (To, CC or BCC).")
+    }
+    return config
+}
+
 internal fun notificationTypeLabel(type: String): String {
     if (type.isBlank()) return "Unknown provider"
     notificationTypeLabels[type]?.let { return it }
@@ -805,23 +838,7 @@ private fun NotificationEditor(
     fun configOrError(): JSONObject? = try {
         val out = currentConfig()
         if (!rawMode) {
-            for (field in fields) {
-                val value = out.str(field.key).trim()
-                if (field.required && value.isBlank()) {
-                    throw IllegalArgumentException("${field.label} is required.")
-                }
-                if (field.url && value.isNotBlank() &&
-                    !value.startsWith("http://", ignoreCase = true) &&
-                    !value.startsWith("https://", ignoreCase = true)
-                ) {
-                    throw IllegalArgumentException("${field.label} must be a valid http(s) URL.")
-                }
-            }
-            // Upstream SMTP.vue requires a recipient only when To, CC and BCC
-            // are all empty.
-            if (type == "smtp" && listOf("smtpTo", "smtpCC", "smtpBCC").all { out.str(it).isBlank() }) {
-                throw IllegalArgumentException("Enter at least one recipient (To, CC or BCC).")
-            }
+            validateAndNormalizeGuidedNotification(type, out)
         }
         out
     } catch (e: IllegalArgumentException) {

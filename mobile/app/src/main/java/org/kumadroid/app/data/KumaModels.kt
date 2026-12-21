@@ -145,9 +145,7 @@ data class Beat(val json: JSONObject) {
         get() {
             if (time.isBlank()) return 0L
             // Normalize SQLite space separator and PostgreSQL short offsets (+00 -> +00:00).
-            val normalized = time.trim()
-                .replace(' ', 'T')
-                .replace(Regex("([+-]\\d{2})$"), "$1:00")
+            val normalized = normalizeKumaTimestamp(time)
             // Kuma stores UTC timestamps without an offset, but some databases and
             // proxies return ISO strings with a positive or negative offset.
             return runCatching { Instant.parse(normalized).toEpochMilli() }
@@ -176,6 +174,11 @@ data class Beat(val json: JSONObject) {
     }
 }
 
+internal fun normalizeKumaTimestamp(raw: String): String = raw.trim()
+    .replaceFirst(' ', 'T')
+    .replace(Regex("\\s+([+-]\\d{2}(?::?\\d{2})?|Z)$"), "$1")
+    .replace(Regex("([+-]\\d{2})$"), "$1:00")
+
 /**
  * Formats a server timestamp (incident createdDate, monitor createdDate, ...)
  * in the device time zone. Uptime Kuma stores these values in UTC; older
@@ -188,9 +191,7 @@ internal fun formatKumaTimestamp(
 ): String {
     val value = raw.trim()
     if (value.isEmpty()) return fallback
-    val normalized = value
-        .replace(' ', 'T')
-        .replace(Regex("([+-]\\d{2})$"), "$1:00")
+    val normalized = normalizeKumaTimestamp(value)
     val instant = runCatching { Instant.parse(normalized) }
         .recoverCatching { OffsetDateTime.parse(normalized).toInstant() }
         .recoverCatching { LocalDateTime.parse(normalized).toInstant(ZoneOffset.UTC) }

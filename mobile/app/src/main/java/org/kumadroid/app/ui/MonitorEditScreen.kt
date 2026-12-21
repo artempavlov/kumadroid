@@ -275,6 +275,7 @@ fun MonitorEditScreen(
     var saving by remember { mutableStateOf(false) }
     var selectedTagIds by rememberSaveable(stateSaver = LongListSaver) { mutableStateOf<List<Long>>(emptyList()) }
     var tagValues by rememberSaveable(stateSaver = TagValuesSaver) { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    var extraTagRows by rememberSaveable(stateSaver = MonitorTagListSaver) { mutableStateOf<List<MonitorTag>>(emptyList()) }
     var oldTags by rememberSaveable(stateSaver = MonitorTagListSaver) { mutableStateOf<List<MonitorTag>>(emptyList()) }
     var tagsInitialized by rememberSaveable { mutableStateOf(false) }
     var savedDraft by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
@@ -390,9 +391,11 @@ fun MonitorEditScreen(
             initialActive = baseActive.also { retained.initialActive = it }
             if (!tagsInitialized) {
                 val parsedTags = monitorTagsOf(existing)
+                val grouped = parsedTags.groupBy { it.id }
                 oldTags = parsedTags
-                selectedTagIds = parsedTags.map { it.id }
-                tagValues = parsedTags.associate { it.id to it.value }
+                selectedTagIds = parsedTags.map { it.id }.distinct()
+                tagValues = grouped.mapValues { (_, rows) -> rows.first().value }
+                extraTagRows = grouped.values.flatMap { it.drop(1) }
                 tagsInitialized = true
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -567,23 +570,31 @@ fun MonitorEditScreen(
             intValues[key] = value
             return true
         }
-        val intChecks = listOf(
-            IntCheck("interval", "Interval", 1, MonitorCatalog.defaultInterval(type)),
-            IntCheck("retryInterval", "Retry interval", 1, 60),
-            IntCheck("resendInterval", "Resend interval", 0, 0),
-            IntCheck("maxretries", "Max retries", 0, 0),
-            IntCheck("maxredirects", "Max redirects", 0, 10),
-            IntCheck("responseMaxLength", "Response max length", 0, 1024, MAX_RESPONSE_BODY_LENGTH),
-            IntCheck("packetSize", "Packet size", PING_PACKET_SIZE_MIN, 56, PING_PACKET_SIZE_MAX),
-            IntCheck("ping_count", "Ping count", PING_COUNT_MIN, 3, PING_COUNT_MAX),
-            IntCheck("ping_per_request_timeout", "Per-request timeout", PING_PER_REQUEST_TIMEOUT_MIN, 2, PING_PER_REQUEST_TIMEOUT_MAX),
-            IntCheck("ntpStratumThreshold", "NTP stratum threshold", 0, 5),
-            IntCheck("ntpTimeOffsetThreshold", "NTP time offset threshold", 0, 1000),
-            IntCheck("ntpRootDispersionThreshold", "NTP root dispersion threshold", 0, 500),
-        )
+        val intChecks = buildList {
+            add(IntCheck("interval", "Interval", 1, MonitorCatalog.defaultInterval(type)))
+            add(IntCheck("retryInterval", "Retry interval", 1, 60))
+            add(IntCheck("resendInterval", "Resend interval", 0, 0))
+            add(IntCheck("maxretries", "Max retries", 0, 0))
+            add(IntCheck("maxredirects", "Max redirects", 0, 10))
+            add(IntCheck("responseMaxLength", "Response max length", 0, 1024, MAX_RESPONSE_BODY_LENGTH))
+            if (type == "ping") {
+                add(IntCheck("packetSize", "Packet size", PING_PACKET_SIZE_MIN, 56, PING_PACKET_SIZE_MAX))
+                add(IntCheck("ping_count", "Ping count", PING_COUNT_MIN, 3, PING_COUNT_MAX))
+                add(IntCheck("ping_per_request_timeout", "Per-request timeout", PING_PER_REQUEST_TIMEOUT_MIN, 2, PING_PER_REQUEST_TIMEOUT_MAX))
+            } else if (type == "globalping" && subtype == "ping") {
+                add(IntCheck("ping_count", "Ping count", PING_COUNT_MIN, 3, PING_COUNT_MAX))
+            }
+            if (type == "ntp") {
+                add(IntCheck("ntpStratumThreshold", "NTP stratum threshold", 0, 5))
+                add(IntCheck("ntpTimeOffsetThreshold", "NTP time offset threshold", 0, 1000))
+                add(IntCheck("ntpRootDispersionThreshold", "NTP root dispersion threshold", 0, 500))
+            }
+        }
         for (check in intChecks) {
             if (!checkInt(check.key, check.label, check.min, check.default, check.max)) return
         }
+        fun intOrDefault(key: String, default: Int): Int =
+            intValues[key] ?: json.str(key).trim().toIntOrNull()?.takeIf { it > 0 } ?: default
         // Non-ping monitors accept fractional seconds and 0. Ping rounds its
         // global deadline to a whole number and has its own limits.
         val numberValues = mutableMapOf<String, Number>()
@@ -651,12 +662,12 @@ fun MonitorEditScreen(
             "screenshot_delay",
             if (delayValue % 1.0 == 0.0) delayValue.toInt() else delayValue,
         )
-        payload.put("packetSize", intValues.getValue("packetSize"))
-        payload.put("ping_count", intValues.getValue("ping_count"))
-        payload.put("ping_per_request_timeout", intValues.getValue("ping_per_request_timeout"))
-        payload.put("ntpStratumThreshold", intValues.getValue("ntpStratumThreshold"))
-        payload.put("ntpTimeOffsetThreshold", intValues.getValue("ntpTimeOffsetThreshold"))
-        payload.put("ntpRootDispersionThreshold", intValues.getValue("ntpRootDispersionThreshold"))
+        payload.put("packetSize", intOrDefault("packetSize", 56))
+        payload.put("ping_count", intOrDefault("ping_count", 3))
+        payload.put("ping_per_request_timeout", intOrDefault("ping_per_request_timeout", 2))
+        payload.put("ntpStratumThreshold", intValues["ntpStratumThreshold"] ?: json.str("ntpStratumThreshold").trim().toIntOrNull()?.coerceAtLeast(0) ?: 5)
+        payload.put("ntpTimeOffsetThreshold", intValues["ntpTimeOffsetThreshold"] ?: json.str("ntpTimeOffsetThreshold").trim().toIntOrNull()?.coerceAtLeast(0) ?: 1000)
+        payload.put("ntpRootDispersionThreshold", intValues["ntpRootDispersionThreshold"] ?: json.str("ntpRootDispersionThreshold").trim().toIntOrNull()?.coerceAtLeast(0) ?: 500)
         payload.put("ping_numeric", json.bool("ping_numeric"))
         payload.put("retryOnlyOnStatusCodeFailure", json.bool("retryOnlyOnStatusCodeFailure"))
         if (type == "push" && json.str("pushToken").trim().length != 32) {
@@ -717,8 +728,9 @@ fun MonitorEditScreen(
         val parentGroupPaused = selectedParentId?.let { id ->
             monitors.firstOrNull { it.id == id }?.let { it.type == "group" && !it.active }
         } == true
-        val selectedTagsSnapshot = selectedTagIds.toList()
+        val selectedTagsSnapshot = selectedTagIds.distinct()
         val tagValuesSnapshot = tagValues.toMap()
+        val extraTagRowsSnapshot = extraTagRows.toList()
         val oldTagsSnapshot = oldTags
         val catalogTagsSnapshot = tags
         val existingMonitorId = monitorId
@@ -754,7 +766,7 @@ fun MonitorEditScreen(
                     targetId
                 }
                 savedId = id
-                val newTags = selectedTagsSnapshot.mapNotNull { tagId ->
+                val primaryTags = selectedTagsSnapshot.mapNotNull { tagId ->
                     val existingTag = oldTagsSnapshot.firstOrNull { it.id == tagId }
                     val catalogTag = catalogTagsSnapshot.firstOrNull { it.id == tagId }
                     val value = tagValuesSnapshot[tagId] ?: existingTag?.value ?: ""
@@ -773,6 +785,8 @@ fun MonitorEditScreen(
                         else -> null
                     }
                 }
+                val selectedSet = selectedTagsSnapshot.toSet()
+                val newTags = primaryTags + extraTagRowsSnapshot.filter { it.id in selectedSet }
                 // Reconcile against the server's current tag rows. This makes a
                 // retry after a partially failed sync idempotent for new,
                 // cloned and edited monitors alike.
@@ -813,11 +827,12 @@ fun MonitorEditScreen(
     val selectedParent = parentIdValue?.let { id -> monitors.firstOrNull { it.id == id } }
     val parentPaused = selectedParent?.let { it.type == "group" && !it.active } == true
     val formRevision = current.revision
-    val initialTagIds = remember(oldTags) { oldTags.map { it.id }.toSet() }
-    val tagDirty = selectedTagIds.toSet() != initialTagIds || selectedTagIds.any { tagId ->
-        val saved = oldTags.firstOrNull { it.id == tagId }?.value ?: ""
-        (tagValues[tagId] ?: "") != saved
+    val initialTagPairs = remember(oldTags) { oldTags.map { it.id to it.value }.toSet() }
+    val currentTagPairs = buildSet {
+        selectedTagIds.distinct().forEach { tagId -> add(tagId to (tagValues[tagId] ?: "")) }
+        extraTagRows.filter { it.id in selectedTagIds }.forEach { add(it.id to it.value) }
     }
+    val tagDirty = currentTagPairs != initialTagPairs
     val dirty = initialSnapshot != null && (
         current.json.canonicalMonitorSnapshot() != initialSnapshot || tagDirty
     )
@@ -1172,7 +1187,9 @@ fun MonitorEditScreen(
         }
 
         if (type == "http" || type == "keyword" || type == "json-query" || type == "real-browser" ||
-            type == "websocket-upgrade" || type == "globalping" || type == "grpc-keyword"
+            type == "websocket-upgrade" ||
+            (type == "globalping" && current.text("subtype", "ping") == "http") ||
+            type == "grpc-keyword"
         ) {
             item {
                 FormSection("Request") {
@@ -1697,6 +1714,7 @@ fun MonitorEditScreen(
                                 selectedTagIds.contains(tag.id),
                             ) {
                                 selectedTagIds = if (selectedTagIds.contains(tag.id)) {
+                                    extraTagRows = extraTagRows.filterNot { it.id == tag.id }
                                     selectedTagIds - tag.id
                                 } else {
                                     selectedTagIds + tag.id
@@ -1704,7 +1722,7 @@ fun MonitorEditScreen(
                             }
                         }
                     }
-                    selectedTagIds.forEach { tagId ->
+                    selectedTagIds.distinct().forEach { tagId ->
                         val tag = tags.firstOrNull { it.id == tagId } ?: return@forEach
                         Field(
                             "${tag.name} value",
@@ -1712,6 +1730,31 @@ fun MonitorEditScreen(
                             { value -> tagValues = tagValues + (tagId to value) },
                             supporting = "Optional value shown with this tag on public status pages.",
                         )
+                        extraTagRows.forEachIndexed { extraIndex, extraRow ->
+                            if (extraRow.id == tagId) {
+                                Field(
+                                    "${tag.name} value (additional)",
+                                    extraRow.value,
+                                    { value ->
+                                        extraTagRows = extraTagRows.toMutableList().also { list ->
+                                            list[extraIndex] = MonitorTag(
+                                                JSONObject(extraRow.json.toString()).put("value", value),
+                                            )
+                                        }
+                                    },
+                                    supporting = "Additional value assigned to this tag.",
+                                    trailing = {
+                                        TextButton(
+                                            onClick = {
+                                                extraTagRows = extraTagRows.toMutableList().also { list ->
+                                                    if (extraIndex in list.indices) list.removeAt(extraIndex)
+                                                }
+                                            },
+                                        ) { Text("Remove") }
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }

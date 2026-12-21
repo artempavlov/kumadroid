@@ -10,6 +10,32 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+private const val SECRET_TRANSFORMATION = "AES/GCM/NoPadding"
+private const val SECRET_IV_SIZE = 12
+private const val SECRET_TAG_BITS = 128
+
+/**
+ * Encrypts [plaintext] using provider-generated GCM IVs.
+ *
+ * Android KeyStore keys use randomized encryption by default and reject
+ * caller-supplied IVs in ENCRYPT_MODE with InvalidAlgorithmParameterException.
+ */
+internal fun encryptSecretPayload(plaintext: String, key: SecretKey): ByteArray? {
+    val cipher = Cipher.getInstance(SECRET_TRANSFORMATION)
+    cipher.init(Cipher.ENCRYPT_MODE, key)
+    val iv = cipher.iv
+    if (iv == null || iv.size != SECRET_IV_SIZE) return null
+    val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+    return iv + ciphertext
+}
+
+internal fun decryptSecretPayload(packed: ByteArray, key: SecretKey): String? {
+    if (packed.size <= SECRET_IV_SIZE) return null
+    val cipher = Cipher.getInstance(SECRET_TRANSFORMATION)
+    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(SECRET_TAG_BITS, packed, 0, SECRET_IV_SIZE))
+    return String(cipher.doFinal(packed, SECRET_IV_SIZE, packed.size - SECRET_IV_SIZE), Charsets.UTF_8)
+}
+
 /**
  * Encrypts session credentials with an Android Keystore AES-GCM key before
  * persisting them. Values written by older versions without the `enc1:` prefix
@@ -30,10 +56,7 @@ internal class SecretStore(context: Context) {
         }
         return runCatching {
             val packed = Base64.decode(stored.substring(PREFIX.length), Base64.NO_WRAP)
-            if (packed.size <= IV_SIZE) return null
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(TAG_BITS, packed, 0, IV_SIZE))
-            String(cipher.doFinal(packed, IV_SIZE, packed.size - IV_SIZE), Charsets.UTF_8)
+            decryptSecretPayload(packed, secretKey())
         }.getOrNull()
     }
 
@@ -43,11 +66,8 @@ internal class SecretStore(context: Context) {
             return true
         }
         val encrypted = runCatching {
-            val iv = ByteArray(IV_SIZE).also { java.security.SecureRandom().nextBytes(it) }
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey(), GCMParameterSpec(TAG_BITS, iv))
-            val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-            PREFIX + Base64.encodeToString(iv + ciphertext, Base64.NO_WRAP)
+            val packed = encryptSecretPayload(value, secretKey()) ?: return false
+            PREFIX + Base64.encodeToString(packed, Base64.NO_WRAP)
         }.getOrNull() ?: return false
         prefs.edit().putString(key, encrypted).apply()
         return true
@@ -77,8 +97,5 @@ internal class SecretStore(context: Context) {
     private companion object {
         const val PREFIX = "enc1:"
         const val KEY_ALIAS = "kumadroid_session_key"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val IV_SIZE = 12
-        const val TAG_BITS = 128
     }
 }

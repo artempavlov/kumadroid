@@ -120,6 +120,58 @@ internal fun sameServerUrl(first: String, second: String): Boolean {
     return first.trimEnd('/') == second.trimEnd('/')
 }
 
+internal fun buildStatusPageApiUrl(serverUrl: String, slug: String, heartbeat: Boolean = false): HttpUrl {
+    val base = normalizeServerUrl(serverUrl).toHttpUrlOrNull()
+        ?: throw KumaException("Invalid server URL")
+    return base.newBuilder()
+        .addPathSegment("api")
+        .addPathSegment("status-page")
+        .apply { if (heartbeat) addPathSegment("heartbeat") }
+        .addPathSegment(slug)
+        .build()
+}
+
+internal data class MonitorTagDiff(
+    val toDelete: List<Pair<Long, String>>,
+    val toAdd: List<Pair<Long, String>>,
+)
+
+/**
+ * Diffs monitor tag assignments by `(tagId, value)` pair so monitors with
+ * multiple distinct values for the same tag keep all of them intact.
+ */
+internal fun diffMonitorTags(oldTags: List<MonitorTag>, newTags: List<MonitorTag>): MonitorTagDiff {
+    val oldPairs = oldTags.map { it.id to it.value }.distinct()
+    val newPairs = newTags.map { it.id to it.value }.distinct()
+    val oldSet = oldPairs.toSet()
+    val newSet = newPairs.toSet()
+    return MonitorTagDiff(
+        toDelete = oldPairs.filter { it !in newSet },
+        toAdd = newPairs.filter { it !in oldSet },
+    )
+}
+
+private fun importantBeatKey(beat: Beat): String =
+    "${beat.monitorId}|${beat.time}|${beat.status}|${beat.msg}|${beat.ping}|" +
+        "${beat.important}|${beat.retries}|${beat.duration}|${beat.downCount}|${beat.response}"
+
+/**
+ * Preserves live important beats that arrived while `loadImportantBeats` was
+ * in flight without keeping stale rows from before the request started.
+ */
+internal fun mergeLoadedImportantBeats(
+    before: List<Beat>,
+    current: List<Beat>,
+    loaded: List<Beat>,
+): List<Beat> {
+    val beforeKeys = before.mapTo(mutableSetOf(), ::importantBeatKey)
+    val arrivedDuringFetch = current.filter { importantBeatKey(it) !in beforeKeys }
+    return (arrivedDuringFetch + loaded)
+        .distinctBy(::importantBeatKey)
+        .sortedByDescending { it.timeMillis }
+        .take(500)
+}
+
 internal fun resolveImageUrl(serverUrl: String, path: String): HttpUrl {
     val value = path.trim()
     if (value.isEmpty()) throw KumaException("Image URL is empty")
@@ -525,7 +577,7 @@ class KumaRepository(private val context: Context) {
     }
 
     /** Leaves the current session UI so the user can connect or add another server. */
-    fun beginServerEditing() {
+    fun beginServerEditing(clearCurrentUrl: Boolean = true) {
         if (editingServerSnapshot == null) {
             editingServerSnapshot = ServerEditingSnapshot(profiles.value, _activeProfileId.value)
         }
@@ -538,12 +590,14 @@ class KumaRepository(private val context: Context) {
         needSetup.value = false
         token = null
         username.value = ""
-        serverUrl = ""
-        serverUrlFlow.value = ""
-        allowInsecureTls = false
-        // Rebuild immediately so REST calls made while the next server is being
-        // configured never reuse a trust-all client from an insecure profile.
-        recomputeHttpClient()
+        if (clearCurrentUrl) {
+            serverUrl = ""
+            serverUrlFlow.value = ""
+            allowInsecureTls = false
+            // Rebuild immediately so REST calls made while the next server is being
+            // configured never reuse a trust-all client from an insecure profile.
+            recomputeHttpClient()
+        }
         clearServerState()
         status.value = ConnectionStatus.Idle
         statusMessage.value = ""
@@ -1018,7 +1072,7 @@ class KumaRepository(private val context: Context) {
         if (!totp.isNullOrBlank()) payload.put("token", totp)
         val ack = socket.requestObject("login", payload)
         if (ack.bool("tokenRequired")) return false
-        if (!ack.bool("ok")) throw KumaException(friendlyServerMessage(ack.str("msg"), "Login failed"))
+        if (!ack.bool("ok")) throw KumaException(friendlyServerMessage(ack.opt("msg"), "Login failed"))
         val freshToken = ack.str("token")
         saveTokenSecret(freshToken.ifBlank { null })
         saveUsernameSecret(user)
@@ -1035,7 +1089,7 @@ class KumaRepository(private val context: Context) {
 
     suspend fun setup(user: String, password: String) {
         val ack = socket.requestObject("setup", user, password)
-        if (!ack.bool("ok")) throw KumaException(friendlyServerMessage(ack.str("msg"), "Setup failed"))
+        if (!ack.bool("ok")) throw KumaException(friendlyServerMessage(ack.opt("msg"), "Setup failed"))
         needSetup.value = false
         login(user, password)
     }
@@ -1178,8 +1232,11 @@ class KumaRepository(private val context: Context) {
      * detail screen has to request the first page explicitly.
      */
     suspend fun loadImportantBeats(id: Long, count: Int = 100): List<Beat> {
+        val before = importantBeats.value[id].orEmpty()
         val list = getImportantBeats(id, 0, count)
-        importantBeats.update { it + (id to list) }
+        importantBeats.update { map ->
+            map + (id to mergeLoadedImportantBeats(before, map[id].orEmpty(), list))
+        }
         return list
     }
 
@@ -1248,28 +1305,9 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun syncMonitorTags(monitorId: Long, oldTags: List<MonitorTag>, newTags: List<MonitorTag>) {
-        val oldById = oldTags.groupBy { it.id }
-        val newById = newTags.associateBy { it.id }
-        for ((id, oldRows) in oldById) {
-            val new = newById[id]
-            if (new == null) {
-                // A corrupt client snapshot may contain duplicate rows for one
-                // tag. Delete each distinct value once instead of replaying a
-                // duplicate delete request that the server rejects.
-                oldRows.map { it.value }.distinct().forEach { value ->
-                    deleteMonitorTag(id, monitorId, value)
-                }
-            } else {
-                val staleValues = oldRows.map { it.value }.distinct().filter { it != new.value }
-                staleValues.forEach { value -> deleteMonitorTag(id, monitorId, value) }
-                if (oldRows.none { it.value == new.value }) {
-                    addMonitorTag(id, monitorId, new.value)
-                }
-            }
-        }
-        for ((id, new) in newById) {
-            if (!oldById.containsKey(id)) addMonitorTag(id, monitorId, new.value)
-        }
+        val diff = diffMonitorTags(oldTags, newTags)
+        diff.toDelete.forEach { (tagId, value) -> deleteMonitorTag(tagId, monitorId, value) }
+        diff.toAdd.forEach { (tagId, value) -> addMonitorTag(tagId, monitorId, value) }
     }
 
     suspend fun saveNotification(notification: JSONObject, id: Long? = null): Long {
@@ -1437,8 +1475,8 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun fetchStatusPageData(slug: String): JSONObject = withContext(Dispatchers.IO) {
-        val base = normalizeServerUrl(serverUrl).trimEnd('/')
-        val request = Request.Builder().url("$base/api/status-page/$slug").get().build()
+        val url = buildStatusPageApiUrl(serverUrl, slug, heartbeat = false)
+        val request = Request.Builder().url(url).get().build()
         noRedirectClient().newCall(request).execute().use { response ->
             if (response.code in 300..399) throw KumaException("Status page redirects are not allowed")
             if (!response.isSuccessful) throw KumaException("Status page not found")
@@ -1451,8 +1489,8 @@ class KumaRepository(private val context: Context) {
     }
 
     suspend fun fetchStatusPageHeartbeats(slug: String): JSONObject = withContext(Dispatchers.IO) {
-        val base = normalizeServerUrl(serverUrl).trimEnd('/')
-        val request = Request.Builder().url("$base/api/status-page/heartbeat/$slug").get().build()
+        val url = buildStatusPageApiUrl(serverUrl, slug, heartbeat = true)
+        val request = Request.Builder().url(url).get().build()
         noRedirectClient().newCall(request).execute().use { response ->
             if (response.code in 300..399) throw KumaException("Status page redirects are not allowed")
             if (!response.isSuccessful) throw KumaException("Status page heartbeat data not found")

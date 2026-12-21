@@ -62,8 +62,8 @@ fun StatusPagesScreen(
     var showAdd by rememberSaveable { mutableStateOf(false) }
     var deleteTargetSlug by rememberSaveable { mutableStateOf<String?>(null) }
     val deleteTarget = deleteTargetSlug?.let { slug -> pages.firstOrNull { it.slug == slug } }
-    var deleting by rememberSaveable { mutableStateOf(false) }
-    var busy by rememberSaveable { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf("") }
     var dialogError by rememberSaveable { mutableStateOf("") }
 

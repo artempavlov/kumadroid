@@ -134,6 +134,17 @@ internal fun decodeDataUrlBytes(raw: String): ByteArray? {
 
 internal data class CertificateExpiryStatus(val message: String, val good: Boolean)
 
+internal fun isSvgImageBytes(icon: String, bytes: ByteArray): Boolean {
+    if (icon.substringBefore('?').endsWith(".svg", ignoreCase = true) ||
+        icon.startsWith("data:image/svg+xml", ignoreCase = true)
+    ) {
+        return true
+    }
+    val prefix = bytes.copyOfRange(0, minOf(bytes.size, 512)).toString(Charsets.UTF_8).trimStart()
+    return prefix.startsWith("<svg", ignoreCase = true) ||
+        (prefix.startsWith("<?xml", ignoreCase = true) && prefix.contains("<svg", ignoreCase = true))
+}
+
 internal fun certificateExpiryStatus(monitor: JSONObject): CertificateExpiryStatus? {
     // Uptime Kuma sends "" and validCert=false when a monitor has no
     // certificate data. Only a numeric days value means there is a badge to show.
@@ -271,10 +282,7 @@ fun PublicStatusPageScreen(
                         repository.fetchImage(icon)
                     }
                     if (bytes != null) {
-                        if (icon.substringBefore('?').endsWith(".svg", ignoreCase = true) ||
-                            icon.startsWith("data:image/svg+xml", ignoreCase = true) ||
-                            bytes.toString(Charsets.UTF_8).trimStart().startsWith("<svg")
-                        ) {
+                        if (isSvgImageBytes(icon, bytes)) {
                             val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
                             logoSvgHtml = "<html><body style=\"margin:0;display:flex;align-items:center;" +
                                 "justify-content:center;overflow:hidden;background:transparent\">" +
@@ -623,6 +631,9 @@ private fun SvgLogo(svgHtml: String, modifier: Modifier) {
         factory = { context ->
             android.webkit.WebView(context).apply {
                 settings.javaScriptEnabled = false
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.blockNetworkLoads = true
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 tag = svgHtml
                 loadDataWithBaseURL(null, svgHtml, "text/html", "utf-8", null)

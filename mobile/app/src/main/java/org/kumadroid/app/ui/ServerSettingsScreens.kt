@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,7 +93,7 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     var loadedSettings by remember { mutableStateOf<JSONObject?>(null) }
     var editedSettings by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
     var fieldsInitialized by rememberSaveable { mutableStateOf(false) }
-    var reloadKey by rememberSaveable { mutableStateOf(0) }
+    var reloadKey by rememberSaveable { mutableIntStateOf(0) }
     var error by rememberSaveable { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var testingChrome by remember { mutableStateOf(false) }
@@ -337,7 +338,7 @@ internal fun parseDayList(text: String): JSONArray? {
 fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var twoFa by remember { mutableStateOf<Boolean?>(null) }
-    var twoFaReload by remember { mutableStateOf(0) }
+    var twoFaReload by remember { mutableIntStateOf(0) }
     var twoFaError by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
@@ -558,7 +559,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
 
     setupUri?.let { uri ->
         AlertDialog(
-            onDismissRequest = { if (!enabling) closeSetupDialog() },
+            onDismissRequest = { if (!enabling && !verifying) closeSetupDialog() },
             title = { Text("Scan the QR code") },
             text = {
                 Column(
@@ -631,7 +632,7 @@ fun SecuritySettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                     },
                 ) { Text(if (enabling) "Enabling…" else "Enable 2FA") }
             },
-            dismissButton = { TextButton(enabled = !enabling, onClick = { closeSetupDialog() }) { Text("Close") } },
+            dismissButton = { TextButton(enabled = !enabling && !verifying, onClick = { closeSetupDialog() }) { Text("Close") } },
         )
     }
 

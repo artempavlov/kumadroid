@@ -2,7 +2,6 @@ package org.kumadroid.app.data
 
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 
 /**
  * Pure form rules shared by the monitor editor and JVM unit tests.
@@ -188,6 +187,18 @@ internal fun validateMonitorInput(json: JSONObject): String? {
     }
     if (type == "mongodb" && json.str("databaseQuery").isNotBlank() && !isValidJson(json.str("databaseQuery"))) {
         return "Invalid JSON in database query."
+    }
+    if (type == "system-service") {
+        val serviceName = json.str("system_service_name").trim()
+        if (serviceName.isNotEmpty() && !Regex("^[A-Za-z0-9._\\-@]+$").matches(serviceName)) {
+            return "Invalid service name. Use the internal service name with no spaces."
+        }
+    }
+    if (type == "pm2") {
+        val processName = json.str("system_service_name").trim()
+        if (processName.isNotEmpty() && processName.any { it.code < 0x20 || it.code == 0x7f }) {
+            return "Invalid PM2 process name."
+        }
     }
     val hostname = json.str("hostname").trim()
     val globalpingHostname = type == "globalping" && json.str("subtype", "ping") != "http"
@@ -472,20 +483,152 @@ private fun acceptedSchemes(type: String): Set<String>? = when (type) {
     else -> null
 }
 
-private fun isValidJson(raw: String): Boolean = try {
-    val tokener = JSONTokener(raw)
-    tokener.nextValue()
-    tokener.nextClean() == '\u0000'
-} catch (_: Exception) {
-    false
+private class StrictJsonParser(private val text: String) {
+    private var pos = 0
+
+    fun parseDocument(requireObject: Boolean): Boolean {
+        skipWhitespace()
+        if (pos >= text.length) return false
+        if (requireObject && text[pos] != '{') return false
+        if (!parseValue(0)) return false
+        skipWhitespace()
+        return pos == text.length
+    }
+
+    private fun skipWhitespace() {
+        while (pos < text.length && text[pos] in charArrayOf(' ', '\t', '\r', '\n')) {
+            pos++
+        }
+    }
+
+    private fun parseValue(depth: Int): Boolean {
+        if (depth > 128 || pos >= text.length) return false
+        return when (text[pos]) {
+            '{' -> parseObject(depth + 1)
+            '[' -> parseArray(depth + 1)
+            '"' -> parseString()
+            't' -> consumeLiteral("true")
+            'f' -> consumeLiteral("false")
+            'n' -> consumeLiteral("null")
+            '-', in '0'..'9' -> parseNumber()
+            else -> false
+        }
+    }
+
+    private fun parseObject(depth: Int): Boolean {
+        pos++ // '{'
+        skipWhitespace()
+        if (pos < text.length && text[pos] == '}') {
+            pos++
+            return true
+        }
+        while (true) {
+            skipWhitespace()
+            if (pos >= text.length || text[pos] != '"') return false
+            if (!parseString()) return false
+            skipWhitespace()
+            if (pos >= text.length || text[pos] != ':') return false
+            pos++
+            skipWhitespace()
+            if (!parseValue(depth)) return false
+            skipWhitespace()
+            if (pos >= text.length) return false
+            when (text[pos]) {
+                ',' -> pos++
+                '}' -> {
+                    pos++
+                    return true
+                }
+                else -> return false
+            }
+        }
+    }
+
+    private fun parseArray(depth: Int): Boolean {
+        pos++ // '['
+        skipWhitespace()
+        if (pos < text.length && text[pos] == ']') {
+            pos++
+            return true
+        }
+        while (true) {
+            skipWhitespace()
+            if (!parseValue(depth)) return false
+            skipWhitespace()
+            if (pos >= text.length) return false
+            when (text[pos]) {
+                ',' -> pos++
+                ']' -> {
+                    pos++
+                    return true
+                }
+                else -> return false
+            }
+        }
+    }
+
+    private fun parseString(): Boolean {
+        pos++ // opening '"'
+        while (pos < text.length) {
+            val ch = text[pos++]
+            when {
+                ch == '"' -> return true
+                ch == '\\' -> {
+                    if (pos >= text.length) return false
+                    when (text[pos++]) {
+                        '"', '\\', '/', 'b', 'f', 'n', 'r', 't' -> Unit
+                        'u' -> {
+                            if (pos + 4 > text.length) return false
+                            repeat(4) {
+                                val h = text[pos++]
+                                if (h !in '0'..'9' && h !in 'a'..'f' && h !in 'A'..'F') return false
+                            }
+                        }
+                        else -> return false
+                    }
+                }
+                ch.code < 0x20 -> return false
+            }
+        }
+        return false
+    }
+
+    private fun parseNumber(): Boolean {
+        if (text[pos] == '-') {
+            pos++
+            if (pos >= text.length) return false
+        }
+        if (text[pos] == '0') {
+            pos++
+        } else if (text[pos] in '1'..'9') {
+            while (pos < text.length && text[pos] in '0'..'9') pos++
+        } else {
+            return false
+        }
+        if (pos < text.length && text[pos] == '.') {
+            pos++
+            if (pos >= text.length || text[pos] !in '0'..'9') return false
+            while (pos < text.length && text[pos] in '0'..'9') pos++
+        }
+        if (pos < text.length && (text[pos] == 'e' || text[pos] == 'E')) {
+            pos++
+            if (pos < text.length && (text[pos] == '+' || text[pos] == '-')) pos++
+            if (pos >= text.length || text[pos] !in '0'..'9') return false
+            while (pos < text.length && text[pos] in '0'..'9') pos++
+        }
+        return true
+    }
+
+    private fun consumeLiteral(literal: String): Boolean {
+        if (!text.regionMatches(pos, literal, 0, literal.length)) return false
+        pos += literal.length
+        return true
+    }
 }
 
-private fun isValidJsonObject(raw: String): Boolean = try {
-    val tokener = JSONTokener(raw)
-    tokener.nextValue() is JSONObject && tokener.nextClean() == '\u0000'
-} catch (_: Exception) {
-    false
-}
+internal fun isValidJson(raw: String): Boolean = StrictJsonParser(raw).parseDocument(requireObject = false)
+
+internal fun isValidJsonObject(raw: String): Boolean = StrictJsonParser(raw).parseDocument(requireObject = true)
 
 internal fun isIpLiteral(value: String): Boolean = isIpv4Literal(value) || isIpv6Literal(value)
 

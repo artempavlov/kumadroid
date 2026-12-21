@@ -36,6 +36,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -385,7 +386,7 @@ fun MaintenanceEditScreen(
     var dateTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var timeTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var initialSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
-    var reloadKey by remember { mutableStateOf(0) }
+    var reloadKey by remember { mutableIntStateOf(0) }
     var showDiscard by remember { mutableStateOf(false) }
     var showPartialExit by remember { mutableStateOf(false) }
 
@@ -664,6 +665,9 @@ fun MaintenanceEditScreen(
                                     daysOfMonth = if ("lastDay1" in daysOfMonth) daysOfMonth - "lastDay1" else daysOfMonth + "lastDay1"
                                 }
                                 legacyDays.sorted().forEach { token ->
+                                    ChipButton(token, true) { daysOfMonth = daysOfMonth - token }
+                                }
+                                unsupportedDays.sorted().forEach { token ->
                                     ChipButton(token, true) { daysOfMonth = daysOfMonth - token }
                                 }
                             }

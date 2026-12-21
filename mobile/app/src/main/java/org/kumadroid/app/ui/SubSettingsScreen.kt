@@ -513,12 +513,13 @@ private fun DockerHostsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val editingHost = editingId?.let { id -> hosts.firstOrNull { it.long("id") == id } }
     if (creating || editingHost != null) {
         val target = editingHost
-        var name by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("name") ?: "") }
-        var type by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("dockerType") ?: "socket") }
-        var daemon by rememberSaveable(target?.toString(), creating) {
+        val targetKey = target?.long("id")
+        var name by rememberSaveable(targetKey, creating) { mutableStateOf(target?.str("name") ?: "") }
+        var type by rememberSaveable(targetKey, creating) { mutableStateOf(target?.str("dockerType") ?: "socket") }
+        var daemon by rememberSaveable(targetKey, creating) {
             mutableStateOf(target?.str("dockerDaemon") ?: "/var/run/docker.sock")
         }
-        var dialogError by rememberSaveable(target?.toString(), creating) { mutableStateOf("") }
+        var dialogError by rememberSaveable(targetKey, creating) { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!busy) { creating = false; editingId = null } },
@@ -646,15 +647,16 @@ private fun ProxiesScreen(repository: KumaRepository, onBack: () -> Unit) {
     val editingProxy = editingId?.let { id -> proxies.firstOrNull { it.long("id") == id } }
     if (creating || editingProxy != null) {
         val target = editingProxy
-        var protocol by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("protocol") ?: "http") }
-        var host by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("host") ?: "") }
-        var port by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("port") ?: "") }
-        var auth by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.bool("auth") ?: false) }
-        var username by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("username") ?: "") }
-        var password by remember(target?.toString(), creating) { mutableStateOf(target?.str("password") ?: "") }
-        var isDefault by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.bool("default") ?: false) }
-        var applyExisting by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.bool("applyExisting") ?: false) }
-        var dialogError by rememberSaveable(target?.toString(), creating) { mutableStateOf("") }
+        val targetKey = target?.long("id")
+        var protocol by rememberSaveable(targetKey, creating) { mutableStateOf(target?.str("protocol") ?: "http") }
+        var host by rememberSaveable(targetKey, creating) { mutableStateOf(target?.str("host") ?: "") }
+        var port by rememberSaveable(targetKey, creating) { mutableStateOf(target?.str("port") ?: "") }
+        var auth by rememberSaveable(targetKey, creating) { mutableStateOf(target?.bool("auth") ?: false) }
+        var username by rememberSaveable(targetKey, creating) { mutableStateOf(target?.str("username") ?: "") }
+        var password by remember(targetKey, creating) { mutableStateOf(target?.str("password") ?: "") }
+        var isDefault by rememberSaveable(targetKey, creating) { mutableStateOf(target?.bool("default") ?: false) }
+        var applyExisting by rememberSaveable(targetKey, creating) { mutableStateOf(target?.bool("applyExisting") ?: false) }
+        var dialogError by rememberSaveable(targetKey, creating) { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         val portNumber = port.toIntOrNull()
         val portValid = portNumber != null && portNumber in 1..65535
@@ -838,9 +840,10 @@ private fun RemoteBrowsersScreen(repository: KumaRepository, onBack: () -> Unit)
     val editingBrowser = editingId?.let { id -> browsers.firstOrNull { it.long("id") == id } }
     if (creating || editingBrowser != null) {
         val target = editingBrowser
-        var name by rememberSaveable(target?.toString(), creating) { mutableStateOf(target?.str("name") ?: "") }
-        var url by remember(target?.toString(), creating) { mutableStateOf(target?.str("url") ?: "") }
-        var dialogError by rememberSaveable(target?.toString(), creating) { mutableStateOf("") }
+        val targetKey = target?.long("id")
+        var name by rememberSaveable(targetKey, creating) { mutableStateOf(target?.str("name") ?: "") }
+        var url by remember(targetKey, creating) { mutableStateOf(target?.str("url") ?: "") }
+        var dialogError by rememberSaveable(targetKey, creating) { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
         val trimmedUrl = url.trim()
         val urlValid = isValidRemoteBrowserUrl(trimmedUrl)

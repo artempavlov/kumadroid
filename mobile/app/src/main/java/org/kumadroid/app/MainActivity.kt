@@ -163,7 +163,7 @@ private fun KumaApp(repository: KumaRepository) {
                 needSetup -> SetupScreen(
                     repository = repository,
                     onEditServer = {
-                        repository.disconnect()
+                        repository.beginServerEditing(clearCurrentUrl = false)
                         editingServer = true
                     },
                 )
@@ -173,14 +173,14 @@ private fun KumaApp(repository: KumaRepository) {
                     repository = repository,
                     message = statusMessage,
                     onEditServer = {
-                        repository.disconnect()
+                        repository.beginServerEditing(clearCurrentUrl = false)
                         editingServer = true
                     },
                 )
                 else -> LoginScreen(
                     repository = repository,
                     onEditServer = {
-                        repository.disconnect()
+                        repository.beginServerEditing(clearCurrentUrl = false)
                         editingServer = true
                     },
                 )
