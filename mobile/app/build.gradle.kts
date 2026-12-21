@@ -35,8 +35,8 @@ android {
         applicationId = "org.kumadroid.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = ciVersionCode ?: 10
-        versionName = ciVersionName ?: "1.0.9"
+        versionCode = ciVersionCode ?: 11
+        versionName = ciVersionName ?: "1.0.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

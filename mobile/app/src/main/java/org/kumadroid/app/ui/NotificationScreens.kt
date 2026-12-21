@@ -41,7 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -131,7 +133,7 @@ private val notificationFields: Map<String, List<NotificationField>> = mapOf(
         NotificationField("smtpUsername", "Username"),
         NotificationField("smtpPassword", "Password", secret = true),
         NotificationField("smtpFrom", "From", required = true),
-        NotificationField("smtpTo", "To", required = true),
+        NotificationField("smtpTo", "To"),
         NotificationField("smtpCC", "CC"),
         NotificationField("smtpBCC", "BCC"),
         NotificationField("customSubject", "Custom subject"),
@@ -627,6 +629,26 @@ fun NotificationEditScreen(repository: KumaRepository, notificationId: Long?, on
     }
 }
 
+internal class NotificationEditRetainedEntry {
+    var config: JSONObject? = null
+    var rawText: String? = null
+}
+
+/**
+ * Activity-scoped in-memory draft for the notification editor. Provider configs
+ * may contain secrets, so they must never go into saved instance state; this
+ * store keeps them across configuration changes only and is cleared on exit.
+ */
+internal class NotificationEditRetainedStore : ViewModel() {
+    private val entries = mutableMapOf<String, NotificationEditRetainedEntry>()
+
+    fun entry(key: String): NotificationEditRetainedEntry = entries.getOrPut(key) { NotificationEditRetainedEntry() }
+
+    fun clear(key: String) {
+        entries.remove(key)
+    }
+}
+
 @Composable
 private fun NotificationEditor(
     repository: KumaRepository,
@@ -635,6 +657,9 @@ private fun NotificationEditor(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val retainedStore: NotificationEditRetainedStore = viewModel()
+    val retainKey = "${repository.serverUrl}|notificationEdit:${notificationId ?: "new"}"
+    val retained = remember(retainedStore, retainKey) { retainedStore.entry(retainKey) }
     val initial = remember(notificationId) { JSONObject(source.toString()) }
     val initialType = initial.str("type", "telegram")
     val initialFields = notificationFields[initialType].orEmpty()
@@ -659,12 +684,17 @@ private fun NotificationEditor(
         restoreNotificationDraft(initialConfig, initialType, type, savedFields)
     }
     var config by remember(notificationId) {
-        mutableStateOf(JSONObject(restoredConfig.toString()))
+        mutableStateOf(
+            retained.config?.let { JSONObject(it.toString()) }
+                ?: JSONObject(restoredConfig.toString()),
+        )
     }
     var name by rememberSaveable(notificationId) { mutableStateOf(initial.str("name")) }
     var isDefault by rememberSaveable(notificationId) { mutableStateOf(initial.bool("isDefault")) }
     var applyExisting by rememberSaveable(notificationId) { mutableStateOf(initial.bool("applyExisting")) }
-    var rawText by remember(notificationId) { mutableStateOf(restoredConfig.toString(2)) }
+    var rawText by remember(notificationId) {
+        mutableStateOf(retained.rawText ?: restoredConfig.toString(2))
+    }
     var error by remember(notificationId) { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
@@ -675,6 +705,16 @@ private fun NotificationEditor(
     val isNew = notificationId == null
     val fields = notificationFields[type].orEmpty()
     val busy = saving || testing
+
+    fun leave() {
+        retainedStore.clear(retainKey)
+        onBack()
+    }
+
+    LaunchedEffect(config, rawText) {
+        retained.config = JSONObject(config.toString())
+        retained.rawText = rawText
+    }
 
     LaunchedEffect(type, rawMode, config, rawText) {
         val parsed = if (rawMode) {
@@ -734,8 +774,6 @@ private fun NotificationEditor(
             notificationMetadataKeys.forEach { parsed.remove(it) }
             if (!rawMode) applyNotificationDefaults(type, parsed)
             parsed.toString()
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
         } catch (_: Exception) {
             if (rawMode) rawText else config.toString()
         }
@@ -779,13 +817,16 @@ private fun NotificationEditor(
                     throw IllegalArgumentException("${field.label} must be a valid http(s) URL.")
                 }
             }
+            // Upstream SMTP.vue requires a recipient only when To, CC and BCC
+            // are all empty.
+            if (type == "smtp" && listOf("smtpTo", "smtpCC", "smtpBCC").all { out.str(it).isBlank() }) {
+                throw IllegalArgumentException("Enter at least one recipient (To, CC or BCC).")
+            }
         }
         out
     } catch (e: IllegalArgumentException) {
         error = e.message ?: "Invalid notification configuration."
         null
-    } catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
     } catch (e: Exception) {
         error = "Configuration is not valid JSON: ${e.message}"
         null
@@ -807,8 +848,6 @@ private fun NotificationEditor(
     fun editRawJson() {
         val snapshot = try {
             currentConfig()
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
         } catch (e: Exception) {
             error = e.message ?: "Configuration is not valid."
             return
@@ -829,7 +868,7 @@ private fun NotificationEditor(
                 val payload = configOrError() ?: return@launch
                 repository.saveNotification(payload, notificationId)
                 repository.notify(if (isNew) "Notification created." else "Notification saved.")
-                onBack()
+                leave()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -873,12 +912,12 @@ private fun NotificationEditor(
 
     fun attemptBack() {
         if (busy) return
-        if (dirty) showDiscard = true else onBack()
+        if (dirty) showDiscard = true else leave()
     }
 
-    BackHandler(enabled = busy || dirty) {
+    BackHandler {
         if (!busy) {
-            if (dirty) showDiscard = true else onBack()
+            if (dirty) showDiscard = true else leave()
         }
     }
 
@@ -913,8 +952,6 @@ private fun NotificationEditor(
                             if (newType != type) {
                                 val parsed = try {
                                     if (rawMode) JSONObject(rawText) else JSONObject(config.toString())
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    throw e
                                 } catch (_: Exception) {
                                     error = "Configuration is not valid JSON. Fix it before changing provider type."
                                     null
@@ -1065,7 +1102,7 @@ private fun NotificationEditor(
             onDismiss = { showDiscard = false },
         ) {
             showDiscard = false
-            onBack()
+            leave()
         }
     }
 }

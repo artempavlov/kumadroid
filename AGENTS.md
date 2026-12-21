@@ -83,18 +83,24 @@ absolute paths into project configuration.
   provider draft with secrets into `rememberSaveable` or `Nav` JSON.
 - Uptime Kuma 2.5.5 `Notification.save` never persists the `active` column; notifications are
   effectively always active. Do not expose an Active switch or write `active` in notification
-  config. Server columns (`id`, `user_id`, `name`, `type`, `active`, `isDefault`) override stale
-  metadata found in old config JSON, and `applyExisting` is reset to false after save. Strip
-  notification metadata from provider config; raw mode edits provider JSON only. Notification
-  exports may omit top-level `type`/`name`; recover them from the config JSON only when the row
-  values are missing or blank, and always remove `config` after flattening. Defaults include
+  config. The `notification` table has columns `id`, `name`, `active`, `user_id`, `is_default`,
+  `config` and no `type` column, so the provider type lives in the config JSON (`name` is a
+  column and wins when present). Server columns override stale metadata found in old config
+  JSON, and `applyExisting` is reset to false after save. Strip notification metadata from
+  provider config; raw mode edits provider JSON only. Notification exports may omit top-level
+  `type`/`name`; recover them from the config JSON only when the row values are missing or
+  blank, and always remove `config` after flattening. Defaults include
   Slack `slackIncludeGroupName = true`, PagerDuty `https://events.pagerduty.com/v2/enqueue`, and
   PagerDuty `autoResolve = "0"`. Guided fields validate required values and http(s) URLs,
-  multiline secrets (such as SMTP DKIM) must not be forced single-line. When switching providers,
+  multiline secrets (such as SMTP DKIM) must not be forced single-line. SMTP requires at least
+  one recipient across `smtpTo`, `smtpCC` and `smtpBCC` (matching upstream `SMTP.vue`). When
+  switching providers,
   use `planNotificationProviderSwitch`: keep target-compatible fields and apply target defaults;
   for a raw-only target preserve the whole metadata-stripped config in raw mode; before dropping
   meaningful incompatible keys, require confirmation. Keep the pending switch in memory only
-  (never `rememberSaveable`).
+  (never `rememberSaveable`). The notification editor retains its raw and full draft in an
+  activity-scoped ViewModel (`NotificationEditRetainedStore`) across rotation and clears it on
+  save/discard/back; saved state keeps only non-secret guided fields.
 - Validate server URLs with `normalizeServerUrl` (HTTPS, valid host, no credentials/query/fragment)
   and image URLs with `resolveImageUrl` (relative paths on the server or absolute HTTPS only).
   Image downloads and public status page API reads must not follow redirects, must check the HTTP
@@ -123,10 +129,12 @@ absolute paths into project configuration.
   underscores/Unicode hosts, validate port 0..65535, reject whitespace/control chars and unbracketed
   IPv6 colons). MongoDB `databaseQuery` must be valid JSON. Globalping validates subtype/protocol,
   TCP/DNS ports, HTTP method HEAD/GET/OPTIONS, auth none/basic/bearer/oauth2-cc (including OAuth
-  fields), response checks (`keyword`/`json-query` requirements), DNS record type list/regex, and
-  ping count 1..100. Keep `responsecheck` on the payload through validation and strip it only after
+  fields), response checks (`keyword` is optional in the web editor; `json-query` requires
+  `jsonPath`/`jsonPathOperator`/`expectedValue`), DNS record type list/regex, and ping count
+  1..100. Keep `responsecheck` on the payload through validation and strip it only after
   validation succeeds (use `validateMonitorPayloadBeforeSend`). Switching monitor type resets
-  interval/timeout to the target defaults and
+  the timeout to the target default and resets `interval` only when switching to NTP (300s),
+  matching upstream `EditMonitor.vue`; it
   converts or validates accepted status codes for the target HTTP/WebSocket family; GameDig ports
   allow 0 and are read from game options.
 - Monitor editing details: load the latest heartbeat into `manual_status` for existing manual
@@ -144,7 +152,9 @@ absolute paths into project configuration.
   it over the freshly loaded server/base draft via `restoreMonitorDraft` (keeping base secrets,
   including nested Kafka SASL credentials). Restore tags with their savers plus a saveable
   `tagsInitialized` flag, compare dirty state against the unmerged base snapshot, and clear both
-  retained and saved draft state on save, discard and back exit.
+  retained and saved draft state on save, discard and back exit. The screen must handle every
+  back gesture (including a clean form) so the retained ViewModel entry is cleared; if a retained
+  form survives a route pop without saveable tags, reload it instead of saving stale tags.
 - Maintenance date strings preserve full seconds/fractions and offsets; naive dates are
   interpreted in the maintenance timezone (or server timezone for `SAME_AS_SERVER`). Reject
   naive dates when the effective timezone is unknown instead of shifting them. Preserve legacy
@@ -164,7 +174,7 @@ absolute paths into project configuration.
   when a non-empty page has a trailing sentinel. Serialize monitor event loads with a Mutex and
   generation token, snapshot fetched and live rows before computing the offset, and only apply
   loading/error updates from the newest request. Group detail and nested group rows use Uptime Kuma
-  2.5.5 `group.js` direct-child semantics: inactive groups are paused (-1); only direct children
+  2.5.5 `server/monitor-types/group.js` direct-child semantics: inactive groups are paused (-1); only direct children
   are inspected using each child's own last beat (not descendant leaves); empty direct child list
   is Pending; inactive children are skipped; missing beat turns Up into Pending; Down wins;
   Pending wins over Up; Up and Maintenance are otherwise ignored; all-inactive children stay Up.
@@ -191,6 +201,9 @@ absolute paths into project configuration.
   uppercase, digits or symbols); keep validation messages and supporting text consistent.
 - `KumaSocket` emits `Connected` only after the Socket.IO handshake namespace packet (`0`) arrives,
   not on WebSocket open.
+- General server settings save only non-secret edited keys in `rememberSaveable` and merge them
+  over fresh `getSettings` after rotation; `steamAPIKey` and `globalpingApiToken` are never saved
+  in instance state and always come from the server (or unsaved input re-entered after rotation).
 - Use `rememberSaveable`/savers for non-secret form fields so they survive process death. Never
   put passwords, TOTP codes, session/API tokens, cloudflared tokens, provider configs containing
   secrets, or remote browser WebSocket URLs with tokens into saved instance state. Monitor drafts

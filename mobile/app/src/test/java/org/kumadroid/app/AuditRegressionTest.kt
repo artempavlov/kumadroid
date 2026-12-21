@@ -15,6 +15,7 @@ import org.kumadroid.app.data.MonitorCatalog
 import org.kumadroid.app.ui.dashboardCounts
 import org.kumadroid.app.ui.isStrongPassword
 import org.kumadroid.app.ui.maintenanceBadge
+import org.kumadroid.app.ui.mergeGeneralSettingsDraft
 import org.kumadroid.app.ui.parseDayList
 import org.kumadroid.app.ui.statusForMonitor
 
@@ -96,5 +97,22 @@ class AuditRegressionTest {
     fun `ntp default interval remains five minutes`() {
         assertEquals(300, MonitorCatalog.defaultInterval("ntp"))
         assertEquals(60, MonitorCatalog.defaultInterval("http"))
+    }
+
+    @Test
+    fun `general settings draft keeps non secret edits and never leaks secrets`() {
+        val loaded = JSONObject()
+            .put("serverTimezone", "UTC")
+            .put("steamAPIKey", "server-steam")
+            .put("globalpingApiToken", "server-globalping")
+        val draft = JSONObject()
+            .put("serverTimezone", "Europe/Moscow")
+            .put("steamAPIKey", "edited-steam")
+            .put("globalpingApiToken", "edited-globalping")
+        val merged = mergeGeneralSettingsDraft(loaded, draft)
+        assertEquals("Europe/Moscow", merged.getString("serverTimezone"))
+        assertEquals("server-steam", merged.getString("steamAPIKey"))
+        assertEquals("server-globalping", merged.getString("globalpingApiToken"))
+        assertEquals("UTC", mergeGeneralSettingsDraft(loaded, null).getString("serverTimezone"))
     }
 }

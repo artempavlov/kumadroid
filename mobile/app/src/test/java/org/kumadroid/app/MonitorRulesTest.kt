@@ -294,13 +294,15 @@ class MonitorRulesTest {
         val ws = switchMonitorType(http, "websocket-upgrade")
         assertEquals("1000", ws.getJSONArray("accepted_statuscodes").getString(0))
         assertEquals(1, ws.getJSONArray("accepted_statuscodes").length())
-        assertEquals(MonitorCatalog.defaultInterval("websocket-upgrade"), ws.num("interval"))
+        // Upstream keeps the schedule on type changes unless switching to NTP.
+        assertEquals(15, ws.num("interval"))
         assertEquals(MonitorCatalog.defaultTimeout("websocket-upgrade"), ws.num("timeout"))
 
         val wsCodes = MonitorCatalog.defaultFor("websocket-upgrade")
             .put("accepted_statuscodes", JSONArray().put("1000-1015"))
         val backToHttp = switchMonitorType(wsCodes, "http")
         assertEquals("200-299", backToHttp.getJSONArray("accepted_statuscodes").getString(0))
+        assertEquals(MonitorCatalog.defaultInterval("websocket-upgrade"), backToHttp.num("interval"))
 
         val toNtp = switchMonitorType(MonitorCatalog.defaultFor("http"), "ntp")
         assertEquals(300, toNtp.num("interval"))
@@ -384,10 +386,7 @@ class MonitorRulesTest {
             .put("oauth_client_id", "id")
             .put("oauth_client_secret", "secret")
         assertNull(validateMonitorInput(oauth))
-        assertEquals(
-            "Keyword is required.",
-            validateMonitorInput(JSONObject(http.toString()).put("responsecheck", "keyword")),
-        )
+        assertNull(validateMonitorInput(JSONObject(http.toString()).put("responsecheck", "keyword")))
         assertNull(
             validateMonitorInput(
                 JSONObject(http.toString()).put("responsecheck", "keyword").put("keyword", "healthy"),

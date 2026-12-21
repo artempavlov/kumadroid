@@ -196,9 +196,12 @@ private fun MainShell(repository: KumaRepository, navigator: Navigator, snackbar
     val status by repository.status.collectAsStateWithLifecycle()
     val current = navigator.current
     var previousKeys by remember { mutableStateOf(emptySet<String>()) }
+    val tabKeys = remember { tabScreens.mapTo(mutableSetOf()) { it.stateKey() } }
     LaunchedEffect(navigator.stack.toList()) {
         val keys = navigator.stack.map { it.stateKey() }.toSet()
-        for (key in previousKeys - keys) stateHolder.removeState(key)
+        for (key in previousKeys - keys) {
+            if (key !in tabKeys) stateHolder.removeState(key)
+        }
         previousKeys = keys
     }
     val showTabs = current in tabScreens

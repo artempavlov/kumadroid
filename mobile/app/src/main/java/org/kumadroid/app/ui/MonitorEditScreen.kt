@@ -265,7 +265,10 @@ fun MonitorEditScreen(
 
     val retainedStore: MonitorEditRetainedStore = viewModel()
     val draftRouteKey = "monitorEdit:${monitorId ?: ""}:${parentId ?: ""}:${cloneFromId ?: ""}"
-    val retained = remember(retainedStore, draftRouteKey) { retainedStore.entry(draftRouteKey) }
+    // Include the server so a draft retained in memory can never be reused
+    // after switching to a different server with colliding monitor IDs.
+    val retainedKey = "${repository.serverUrl}|$draftRouteKey"
+    val retained = remember(retainedStore, retainedKey) { retainedStore.entry(retainedKey) }
     var form by remember(retained) { mutableStateOf(retained.form) }
     var loadingError by remember(retained) { mutableStateOf(retained.loadingError) }
     var saveError by remember { mutableStateOf("") }
@@ -289,7 +292,19 @@ fun MonitorEditScreen(
     var reloadKey by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(monitorId, cloneFromId, reloadKey) {
-        if (form != null) return@LaunchedEffect
+        if (form != null && tagsInitialized) return@LaunchedEffect
+        if (form != null) {
+            // The route was popped and reopened, so rememberSaveable state
+            // (tags, snapshots) was cleared while the activity-scoped retained
+            // entry survived. Reload everything from the server instead of
+            // reusing a form without its saved tags and snapshot.
+            form = null
+            initialSnapshot = null
+            initialActive = null
+            retained.form = null
+            retained.initialSnapshot = null
+            retained.initialActive = null
+        }
         loadingError = ""
         retained.loadingError = ""
         try {
@@ -395,7 +410,7 @@ fun MonitorEditScreen(
     }
 
     fun exitScreen(action: () -> Unit) {
-        retainedStore.clear(draftRouteKey)
+        retainedStore.clear(retainedKey)
         savedDraft = null
         action()
     }
@@ -433,8 +448,8 @@ fun MonitorEditScreen(
             "name", "url", "hostname", "grpcUrl", "docker_container", "system_service_name",
             "databaseConnectionString", "snmpOid", "location", "game", "mqttTopic",
             "mqttSuccessMessage", "dns_resolve_server", "kafkaProducerTopic", "rabbitmqUsername",
-            "radiusUsername", "radiusPassword", "radiusSecret", "radiusCalledStationId",
-            "radiusCallingStationId", "sshUsername", "sftpPath", "gamedigToken", "basic_auth_user",
+            "radiusUsername", "radiusCalledStationId",
+            "radiusCallingStationId", "sshUsername", "sftpPath", "basic_auth_user",
         ).forEach { key ->
             if (json.has(key) && !json.isNull(key) && json.opt(key) is String) {
                 json.put(key, json.str(key).trim())
@@ -660,8 +675,6 @@ fun MonitorEditScreen(
             } else {
                 try {
                     payload.put("conditions", JSONArray(conditionsText))
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
                 } catch (e: Exception) {
                     saveError = "Conditions must be a valid JSON array."
                     return
@@ -789,7 +802,7 @@ fun MonitorEditScreen(
             } catch (_: Exception) {
                 repository.notify("Monitor saved, but the list could not be refreshed.")
             }
-            retainedStore.clear(draftRouteKey)
+            retainedStore.clear(retainedKey)
             savedDraft = null
             onSaved(id)
         }
@@ -812,8 +825,8 @@ fun MonitorEditScreen(
         if (saving) return
         if (dirty) showDiscard = true else exitScreen(onBack)
     }
-    BackHandler(enabled = saving || dirty) {
-        if (!saving) showDiscard = true
+    BackHandler {
+        attemptBack()
     }
 
     // A group cannot be moved under itself or one of its descendants.
@@ -1740,9 +1753,14 @@ fun MonitorEditScreen(
         } else {
             ""
         }
+        val intervalNote = if (targetType == "ntp") {
+            " Changing to NTP also sets the interval to 300 seconds."
+        } else {
+            ""
+        }
         ConfirmDialog(
             title = "Change monitor type?",
-            message = "Switching from ${MonitorCatalog.label(type)} to ${MonitorCatalog.label(targetType)} resets type-specific settings. Shared settings such as name, schedule and notifications are kept.$detachWarning",
+            message = "Switching from ${MonitorCatalog.label(type)} to ${MonitorCatalog.label(targetType)} resets type-specific settings and the timeout. Shared settings such as name, schedule and notifications are kept.$intervalNote$detachWarning",
             confirmLabel = "Change type",
             onDismiss = { pendingType = null },
         ) {

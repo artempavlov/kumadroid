@@ -6,7 +6,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.kumadroid.app.ui.compactNumber
 import org.kumadroid.app.ui.notificationNonSecretFields
 import org.kumadroid.app.ui.pingChartData
 import org.kumadroid.app.ui.restoreNotificationDraft
@@ -135,14 +134,5 @@ class AuditFixRegressionTest {
 
         assertFalse(restored.has("telegramBotToken"))
         assertFalse(restored.has("telegramChatID"))
-    }
-
-    @Test
-    fun `compact number uses binary units matching KB MB GB labels`() {
-        assertEquals("1023 B", compactNumber(1023))
-        assertEquals("1.0 KB", compactNumber(1024))
-        assertEquals("1.5 KB", compactNumber(1536))
-        assertEquals("1.0 MB", compactNumber(1024L * 1024))
-        assertEquals("1.0 GB", compactNumber(1024L * 1024 * 1024))
     }
 }

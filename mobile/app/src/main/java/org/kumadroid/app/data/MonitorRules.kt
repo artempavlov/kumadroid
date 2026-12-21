@@ -60,8 +60,10 @@ internal fun switchMonitorType(old: JSONObject, newType: String): JSONObject {
         if (old.has(key)) next.put(key, old.get(key))
     }
     if (oldType != newType) {
-        next.put("interval", MonitorCatalog.defaultInterval(newType))
+        // Upstream EditMonitor.vue resets the timeout on every type change but
+        // keeps the schedule, except NTP which requires a 300 second interval.
         next.put("timeout", MonitorCatalog.defaultTimeout(newType))
+        if (newType == "ntp") next.put("interval", MonitorCatalog.defaultInterval("ntp"))
     }
     if (oldType in urlMonitorTypes && newType in urlMonitorTypes) {
         for (key in urlFamilyKeys) {
@@ -279,9 +281,7 @@ private fun validateGlobalping(json: JSONObject): String? {
         if (responseCheck !in setOf("", "keyword", "json-query")) {
             return "Invalid Globalping response check."
         }
-        if (responseCheck == "keyword" && json.str("keyword").isBlank()) {
-            return "Keyword is required."
-        }
+        // The web editor does not mark the keyword input as required.
         if (responseCheck == "json-query") {
             if (json.str("jsonPath").isBlank()) return "JSON query is required."
             val operator = json.str("jsonPathOperator", "==")
@@ -376,7 +376,8 @@ internal fun validateMonitorNumbers(json: JSONObject): String? {
         if (delay != null) {
             if (delay < 0) return "Screenshot delay must be a non-negative number."
             val effectiveInterval = interval ?: MonitorCatalog.defaultInterval(type).toDouble()
-            val maxDelay = minOf(effectiveInterval * 500.0, effectiveInterval * 800.0)
+            // Half the interval, in milliseconds (interval is in seconds).
+            val maxDelay = effectiveInterval * 500.0
             if (delay >= maxDelay) {
                 return "Screenshot delay must be less than ${maxDelay.toInt()} ms for this interval."
             }

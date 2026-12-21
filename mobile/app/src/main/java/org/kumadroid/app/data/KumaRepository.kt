@@ -1770,7 +1770,9 @@ class KumaRepository(private val context: Context) {
     suspend fun stopCloudflared(password: String) {
         // A successful stop never acknowledges the request; it only flips
         // cloudflared_running to false. Errors are returned through the ack.
-        val wasRunning = cloudflaredRunning.value
+        // Nothing is running when the state is already false, so stopping is a
+        // no-op instead of waiting for an ack that a successful stop never sends.
+        if (!cloudflaredRunning.value) return
         coroutineScope {
             val requestJob = async {
                 try {
@@ -1793,17 +1795,9 @@ class KumaRepository(private val context: Context) {
             }
             try {
                 val completed = withTimeoutOrNull(20_000) {
-                    if (wasRunning) {
-                        select<Unit> {
-                            requestJob.onAwait { result -> result.getOrThrow() }
-                            stateJob.onAwait { Unit }
-                        }
-                    } else {
-                        // The tunnel was already stopped. The server only sends
-                        // an ack on error, so wait briefly for a password/state
-                        // validation error before treating it as stopped.
-                        withTimeoutOrNull(2_000) { requestJob.await().getOrThrow() }
-                        Unit
+                    select<Unit> {
+                        requestJob.onAwait { result -> result.getOrThrow() }
+                        stateJob.onAwait { Unit }
                     }
                 }
                 if (completed == null) {

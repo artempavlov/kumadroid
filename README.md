@@ -80,8 +80,9 @@ seconds. Numeric limits, accepted status code ranges, Radius fields, MongoDB JSO
 Globalping subtype, protocol, HTTP method, authentication, response check, DNS record and ping
 fields are validated against Uptime Kuma 2.5.5 before saving; `responsecheck` is kept through
 validation and stripped from the outgoing payload only after validation succeeds. Changing a
-monitor's type resets interval and timeout to the target type's defaults and converts or replaces
-accepted status codes when the target family differs. Group detail uses Uptime Kuma's direct-child
+monitor's type resets the timeout to the target type's default and resets the interval only when
+switching to NTP (300 seconds); it converts or replaces accepted status codes when the target
+family differs. Group detail uses Uptime Kuma's direct-child
 aggregate: inactive children are ignored, the worst direct child beat wins (Down over Pending over
 Up), maintenance is ignored, an empty group is Pending and all-inactive children stay Up.
 
@@ -106,9 +107,11 @@ Up), maintenance is ignored, an empty group is Pending and all-inactive children
   exports that omit top-level `type`/`name`. Stale metadata (`active`, `isDefault`, `applyExisting`,
   IDs, type/name) is stripped from provider config before saving; Discord message templates and the
   deprecated Slack/Rocket.Chat legacy webhook fields are supported. Guided fields validate required
-  values and http(s) URLs, prefill PagerDuty's Events API URL and auto-resolve mode and Slack's
+  values and http(s) URLs (SMTP needs at least one of To, CC or BCC), prefill PagerDuty's Events API URL and auto-resolve mode and Slack's
   include-group-name default, and support multiline SMTP DKIM and other multiline secrets. Raw JSON
-  strips metadata. Switching providers keeps fields compatible with the target schema, preserves
+  strips metadata. The full notification draft (including secrets) is retained in an in-memory
+  ViewModel across rotation and cleared on save, discard or back. Switching providers keeps
+  fields compatible with the target schema, preserves
   the stripped configuration when the target only supports raw JSON, and asks for confirmation
   before discarding meaningful incompatible fields.
 - Uptime Kuma 2.5.5 always stores proxies as active, so the app has no proxy Active switch.

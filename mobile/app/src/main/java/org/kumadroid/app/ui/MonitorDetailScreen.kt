@@ -209,7 +209,7 @@ internal fun countDescendantMonitors(monitors: List<Monitor>, rootId: Long): Int
 }
 
 /**
- * Mirrors Uptime Kuma 2.5.5's group check (`server/model/group.js`): only
+ * Mirrors Uptime Kuma 2.5.5's group check (`server/monitor-types/group.js`): only
  * direct active children participate. A child group contributes its own last
  * beat, not the accumulated status of its leaves. A paused group is -1, an
  * empty group is pending, missing beats and pending beats produce pending,

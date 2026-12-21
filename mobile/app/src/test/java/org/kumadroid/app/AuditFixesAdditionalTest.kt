@@ -222,8 +222,8 @@ class AuditFixesAdditionalTest {
     @Test
     fun `globalping response checks validate before responsecheck is stripped`() {
         val keywordMissing = globalpingHttp { put("responsecheck", "keyword") }
-        assertEquals("Keyword is required.", validateMonitorPayloadBeforeSend(keywordMissing))
-        assertTrue(keywordMissing.has("responsecheck"))
+        assertNull(validateMonitorPayloadBeforeSend(keywordMissing))
+        assertFalse(keywordMissing.has("responsecheck"))
 
         val jsonPathMissing = globalpingHttp {
             put("responsecheck", "json-query")

@@ -66,12 +66,32 @@ private fun formatBytes(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
+internal val generalSettingsSecretKeys = setOf("steamAPIKey", "globalpingApiToken")
+
+/**
+ * Reapplies non-secret edits made before a configuration change over fresh
+ * server settings. Secret keys are never written into saved state, so the
+ * server value (or a secret edited again after the change) wins.
+ */
+internal fun mergeGeneralSettingsDraft(loaded: JSONObject, draft: JSONObject?): JSONObject {
+    val merged = JSONObject(loaded.toString())
+    if (draft == null) return merged
+    val keys = draft.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        if (key !in generalSettingsSecretKeys) merged.put(key, draft.opt(key))
+    }
+    return merged
+}
+
 @Composable
 fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val statusPages by repository.statusPages.collectAsStateWithLifecycle()
     var settings by remember { mutableStateOf<JSONObject?>(null) }
     var loadedSettings by remember { mutableStateOf<JSONObject?>(null) }
+    var editedSettings by rememberSaveable(stateSaver = NullableJsonObjectSaver) { mutableStateOf<JSONObject?>(null) }
+    var fieldsInitialized by rememberSaveable { mutableStateOf(false) }
     var reloadKey by rememberSaveable { mutableStateOf(0) }
     var error by rememberSaveable { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
@@ -88,11 +108,14 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
         error = ""
         try {
             val loaded = repository.getSettings()
-            settings = loaded
+            settings = mergeGeneralSettingsDraft(loaded, editedSettings)
             loadedSettings = JSONObject(loaded.toString())
-            tlsDays = loaded.optJSONArray("tlsExpiryNotifyDays")?.joinInts() ?: "7, 14, 21"
-            domainDays = loaded.optJSONArray("domainExpiryNotifyDays")?.joinInts() ?: "7, 14, 21"
-            retentionDays = loaded.optInt("keepDataPeriodDays", 180).toString()
+            if (!fieldsInitialized) {
+                tlsDays = loaded.optJSONArray("tlsExpiryNotifyDays")?.joinInts() ?: "7, 14, 21"
+                domainDays = loaded.optJSONArray("domainExpiryNotifyDays")?.joinInts() ?: "7, 14, 21"
+                retentionDays = loaded.optInt("keepDataPeriodDays", 180).toString()
+                fieldsInitialized = true
+            }
             authWasDisabled = loaded.bool("disableAuth")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -103,6 +126,9 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
 
     fun update(key: String, value: Any) {
         settings = JSONObject((settings ?: JSONObject()).toString()).put(key, value)
+        if (key !in generalSettingsSecretKeys) {
+            editedSettings = JSONObject((editedSettings ?: JSONObject()).toString()).put(key, value)
+        }
     }
 
     if (settings == null) {
@@ -276,6 +302,7 @@ fun GeneralSettingsScreen(repository: KumaRepository, onBack: () -> Unit) {
                                 repository.setSettings(next, currentPassword.takeIf { needsPassword })
                                 settings = next
                                 loadedSettings = JSONObject(next.toString())
+                                editedSettings = null
                                 authWasDisabled = next.bool("disableAuth")
                                 currentPassword = ""
                                 repository.notify("Settings saved.")
